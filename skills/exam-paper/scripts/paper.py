@@ -38,14 +38,22 @@ def json_text(value):
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
-def set_paper_links(directory, *links):
+# paper.md is shareable, so it never carries a link that grants remote answering.
+REMOTE_LINK_NOTE = "远程答题链接由 Agent 单独发送。持有完整链接即可作答，请勿公开转发。"
+
+
+def links_markdown(*links):
+    return " · ".join(f"[{label}]({target})" for label, target in links)
+
+
+def set_paper_session(directory, body):
+    """Replace the session block at the end of paper.md with one Markdown line."""
     path = directory / "paper.md"
     content = path.read_bytes().decode("utf-8")
     start = "<!-- exam-paper:session:start -->"
     end = "<!-- exam-paper:session:end -->"
     newline = "\r\n" if "\r\n" in content else "\n"
-    links_markdown = " · ".join(f"[{label}]({target})" for label, target in links)
-    block = newline.join((start, links_markdown, end))
+    block = newline.join((start, body, end))
     pattern = rf"(?ms)^{re.escape(start)}\r?\n.*?^{re.escape(end)}(?=\r?$)"
     updated, replaced = re.subn(pattern, lambda _: block, content, count=1)
     if not replaced:
@@ -263,7 +271,8 @@ def serve(directory, bind, port, endpoint):
     with serving_lock(directory):
         if not result.exists():
             with PaperServer(directory, spec, bind, port, endpoint) as server:
-                set_paper_links(directory, ("打开本轮答题页", server.url))
+                local_link = links_markdown(("打开本轮答题页", server.url))
+                set_paper_session(directory, REMOTE_LINK_NOTE if endpoint else local_link)
                 print(server.url, file=sys.stderr, flush=True)
                 server.serve_forever(poll_interval=0.1)
         submitted = json.loads(result.read_text(encoding="utf-8"))
@@ -276,7 +285,7 @@ def serve(directory, bind, port, endpoint):
         except (OSError, UnicodeError) as exc:
             print(f"已交卷，无法写入交接材料：{exc}", file=sys.stderr)
         try:
-            set_paper_links(directory, *links)
+            set_paper_session(directory, links_markdown(*links))
         except (OSError, UnicodeError) as exc:
             print(f"已交卷，无法更新 Markdown 回执链接：{exc}", file=sys.stderr)
         print(json_text(submitted), end="")

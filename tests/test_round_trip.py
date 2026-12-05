@@ -58,8 +58,12 @@ class PaperRoundTrip(unittest.TestCase):
         data = json.dumps({"revision": revision, "answers": answers}).encode()
         return self.request(self.url + route, {"Content-Type": "application/json"}, data)
 
+    def paper_markdown(self):
+        return (self.directory / "paper.md").read_text(encoding="utf-8")
+
     def test_draft_restart_and_delivery(self):
         proc = self.launch()
+        self.assertIn(f"[打开本轮答题页]({self.url})", self.paper_markdown())
         duplicate = subprocess.run(self.serve, capture_output=True, timeout=5)
         self.assertNotEqual(duplicate.returncode, 0)
         self.assertNotEqual(subprocess.run(self.create, capture_output=True).returncode, 0)
@@ -109,6 +113,10 @@ class PaperRoundTrip(unittest.TestCase):
         options = ["--port", str(port), "--public-url", endpoint]
         proc = self.launch(*options, expected_url=endpoint + "/")
         public_link = self.url
+        # paper.md is shareable, so it must not carry the link that grants answering.
+        token = urlsplit(public_link).path.strip("/").split("/")[-1]
+        self.assertNotIn(token, self.paper_markdown())
+        self.assertIn("答题链接由 Agent 单独发送", self.paper_markdown())
         upstream = f"http://127.0.0.1:{port}"
         forwarded = upstream + urlsplit(public_link).path
         trimmed = upstream + urlsplit(public_link).path.removeprefix("/agent")
