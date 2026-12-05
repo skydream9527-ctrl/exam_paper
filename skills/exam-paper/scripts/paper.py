@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a Markdown decision paper or wait for its local browser submission."""
+"""Create a Markdown decision paper, wait for its browser submission or record chat answers."""
 
 import argparse
 import json
@@ -78,7 +78,7 @@ def create(spec_path, directory):
 
 
 @contextmanager
-def serving_lock(directory):
+def serving_lock(directory, busy="该试卷已有等待进程，请使用其显示的答题地址。"):
     # The OS releases this lock even if the waiting agent is killed.
     with (directory / ".serve.lock").open("a+b") as lock:
         try:
@@ -90,7 +90,7 @@ def serving_lock(directory):
                 import fcntl
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise ValueError("该试卷已有等待进程，请使用其显示的答题地址。") from exc
+            raise ValueError(busy) from exc
         yield
 
 
@@ -265,30 +265,49 @@ def session_token(directory, persistent):
     return token
 
 
+def deliver(directory, spec):
+    """Refresh the hand-off material from answers.json and print the receipt."""
+    submitted = json.loads((directory / "answers.json").read_text(encoding="utf-8"))
+    handoff = directory / "handoff.md"
+    links = [("查看交卷回执", "answers.json")]
+    try:
+        write_atomic(handoff, render_handoff(spec, submitted))
+        links.append(("查看交接材料", "handoff.md"))
+        print(f"交接材料：{handoff.resolve()}", file=sys.stderr)
+    except (OSError, UnicodeError) as exc:
+        print(f"已交卷，无法写入交接材料：{exc}", file=sys.stderr)
+    try:
+        set_paper_session(directory, links_markdown(*links))
+    except (OSError, UnicodeError) as exc:
+        print(f"已交卷，无法更新 Markdown 回执链接：{exc}", file=sys.stderr)
+    print(json_text(submitted), end="")
+
+
 def serve(directory, bind, port, endpoint):
     spec = load_spec(directory / "spec.json")
-    result = directory / "answers.json"
     with serving_lock(directory):
-        if not result.exists():
+        if not (directory / "answers.json").exists():
             with PaperServer(directory, spec, bind, port, endpoint) as server:
                 local_link = links_markdown(("打开本轮答题页", server.url))
                 set_paper_session(directory, REMOTE_LINK_NOTE if endpoint else local_link)
                 print(server.url, file=sys.stderr, flush=True)
                 server.serve_forever(poll_interval=0.1)
-        submitted = json.loads(result.read_text(encoding="utf-8"))
-        handoff = directory / "handoff.md"
-        links = [("查看交卷回执", "answers.json")]
-        try:
-            write_atomic(handoff, render_handoff(spec, submitted))
-            links.append(("查看交接材料", "handoff.md"))
-            print(f"交接材料：{handoff.resolve()}", file=sys.stderr)
-        except (OSError, UnicodeError) as exc:
-            print(f"已交卷，无法写入交接材料：{exc}", file=sys.stderr)
-        try:
-            set_paper_session(directory, links_markdown(*links))
-        except (OSError, UnicodeError) as exc:
-            print(f"已交卷，无法更新 Markdown 回执链接：{exc}", file=sys.stderr)
-        print(json_text(submitted), end="")
+        deliver(directory, spec)
+
+
+def record(directory, reply_path):
+    """Submit answers collected in chat, producing the same receipt as the answer page."""
+    spec = load_spec(directory / "spec.json")
+    try:
+        answers = json.loads(reply_path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{reply_path} 不是有效的 JSON：{exc}") from exc
+    busy = "答题页仍在等待交卷。请先停止该 serve 进程，再记录聊天中的答案。"
+    with serving_lock(directory, busy):
+        if (directory / "answers.json").exists():
+            raise ValueError("该试卷已交卷，不能重复记录。运行 serve 可读回原回执。")
+        write_atomic(directory / "answers.json", json_text(receipt(spec, answers)))
+        deliver(directory, spec)
 
 
 def main():
@@ -303,6 +322,9 @@ def main():
     wait.add_argument("--port", type=int, default=0, help="监听端口，默认自动分配")
     wait.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
                       help="监听地址，默认仅本机")
+    chat = commands.add_parser("record", help="记录在聊天中收到的答案并生成回执")
+    chat.add_argument("directory", type=Path)
+    chat.add_argument("answers", type=Path, help="以题号为键的 UTF-8 JSON，格式同答题页的 answers")
     args = parser.parse_args()
     if args.command == "serve":
         if not 0 <= args.port <= 65535:
@@ -312,6 +334,8 @@ def main():
     try:
         if args.command == "create":
             create(args.spec, args.out)
+        elif args.command == "record":
+            record(args.directory, args.answers)
         else:
             serve(args.directory, args.bind, args.port, args.public_url)
     except KeyboardInterrupt:

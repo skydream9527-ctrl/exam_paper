@@ -47,7 +47,13 @@ python3 skills/exam-paper/scripts/paper.py serve ./demo-paper
 
 打开终端显示的本机地址。试卷目录中的 `paper.md` 可直接用 Markdown 阅读器打开；浏览器页面负责勾选、输入、保存与交卷。「提交试卷」和「完成并关闭」都会先确认提交成功。直接关闭浏览器标签页会保留已保存的草稿，重新打开可继续。浏览器可能要求手动关闭普通标签页。
 
-终端在交卷后输出回执。等待进程中断时，可对同一目录重新运行 `serve`。没有可用答题链接时，可以分享 Markdown，由用户按题号在聊天里明确交卷。
+终端在交卷后输出回执。等待进程中断时，可对同一目录重新运行 `serve`。
+
+没有可用答题链接时，可以分享 Markdown，由用户按题号在聊天里明确交卷。Agent 把答复写成以题号为键的 JSON，例如 `{"Q1": "public", "Q2": ["created", "reminder"]}`，再用 `record` 记录。它与答题页使用相同的校验，同样生成 `answers.json` 和 `handoff.md`。记录前需先停止这一轮的 `serve`。
+
+```sh
+python3 skills/exam-paper/scripts/paper.py record ./demo-paper reply.json
+```
 
 ## 云端 Agent 发卷到手机
 

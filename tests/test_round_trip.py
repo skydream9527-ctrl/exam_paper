@@ -103,6 +103,42 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(reread.stdout, output)
         self.assertEqual(handoff_path.read_text(encoding="utf-8"), handoff)
 
+    def test_record_answers_received_in_chat(self):
+        reply = self.directory.parent / "reply.json"
+        record = [*CLI, "record", str(self.directory), str(reply)]
+
+        def run_record(answers):
+            reply.write_text(json.dumps(answers, ensure_ascii=False), encoding="utf-8")
+            return subprocess.run(record, capture_output=True, encoding="utf-8", timeout=5,
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+        answers = {"Q1": "member", "Q2": ["reminder"], "Q3": "提前 2 小时内取消，需要人工确认。"}
+        # A waiting browser session owns the paper until it stops.
+        proc = self.launch()
+        busy = run_record(answers)
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn("答题页仍在等待交卷", busy.stderr)
+        proc.terminate()
+        proc.wait(timeout=5)
+
+        incomplete = run_record({"Q1": "member"})
+        self.assertNotEqual(incomplete.returncode, 0)
+        self.assertIn("Q2", incomplete.stderr)
+        self.assertFalse((self.directory / "answers.json").exists())
+
+        recorded = run_record(answers)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        receipt = json.loads(recorded.stdout)
+        self.assertEqual(receipt, json.loads((self.directory / "answers.json").read_text(encoding="utf-8")))
+        self.assertEqual(receipt["decisions"][0]["answer_labels"], ["仅限现有会员，使用门店会员身份登录"])
+        handoff = (self.directory / "handoff.md").read_text(encoding="utf-8")
+        self.assertIn("> 提前 2 小时内取消，需要人工确认。", handoff)
+        self.assertIn("[查看交接材料](handoff.md)", self.paper_markdown())
+
+        self.assertNotEqual(run_record(answers).returncode, 0)
+        reread = subprocess.run(self.serve, check=True, capture_output=True, encoding="utf-8", timeout=5)
+        self.assertEqual(reread.stdout, recorded.stdout)
+
     def test_forwarded_origin_and_link_survive_restart(self):
         # Simulate an HTTPS forwarder using the headers seen by the backend.
         origin = "https://forms.example.test"
