@@ -64,9 +64,9 @@ class PaperRoundTrip(unittest.TestCase):
     def test_draft_restart_and_delivery(self):
         proc = self.launch()
         self.assertIn(f"[打开本轮答题页]({self.url})", self.paper_markdown())
-        duplicate = subprocess.run(self.serve, capture_output=True, timeout=5)
+        duplicate = subprocess.run(self.serve, check=False, capture_output=True, timeout=5)
         self.assertNotEqual(duplicate.returncode, 0)
-        self.assertNotEqual(subprocess.run(self.create, capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(self.create, check=False, capture_output=True).returncode, 0)
 
         draft = {"Q1": "public"}
         self.assertEqual(self.post("draft", 0, draft), (200, {"revision": 1}))
@@ -122,7 +122,7 @@ class PaperRoundTrip(unittest.TestCase):
 
         def run_record(answers):
             reply.write_text(json.dumps(answers, ensure_ascii=False), encoding="utf-8")
-            return subprocess.run(record, capture_output=True, encoding="utf-8", timeout=5,
+            return subprocess.run(record, check=False, capture_output=True, encoding="utf-8", timeout=5,
                                   env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 
         answers = {"Q1": "member", "Q2": ["reminder"], "Q3": "提前 2 小时内取消，需要人工确认。"}
