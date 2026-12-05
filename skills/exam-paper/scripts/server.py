@@ -29,7 +29,7 @@ class PaperServer(ThreadingHTTPServer):
             saved = json.loads(draft.read_text(encoding="utf-8"))
             if not isinstance(saved, dict) or type(saved.get("revision")) is not int:
                 raise ValueError("草稿格式错误，无法恢复。")
-            validate_answers(spec, saved.get("answers"), final=False)
+            validate_answers(spec, saved.get("answers"), {}, final=False)
             self.answers, self.revision = saved["answers"], saved["revision"]
         super().__init__((bind, port), PaperHandler)
         local_host = f"127.0.0.1:{self.server_port}"
@@ -56,10 +56,10 @@ class PaperServer(ThreadingHTTPServer):
         if data["revision"] != self.revision:
             return 409, {"error": "草稿已在另一页面更新，请刷新后复核。"}
         answers = data.get("answers")
-        validate_answers(self.spec, answers, final=final)
+        validate_answers(self.spec, answers, {}, final=final)
         revision = self.revision + 1
         if final:
-            write_atomic(self.directory / "answers.json", json_text(receipt(self.spec, answers)))
+            write_atomic(self.directory / "answers.json", json_text(receipt(self.spec, answers, {})))
         else:
             draft = {"revision": revision, "answers": answers}
             write_atomic(self.directory / "draft.json", json_text(draft))

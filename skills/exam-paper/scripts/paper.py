@@ -80,7 +80,7 @@ def record(directory, reply_path):
     with serving_lock(directory, busy):
         if (directory / "answers.json").exists():
             raise ValueError("该试卷已交卷，不能重复记录。运行 serve 可读回原回执。")
-        write_atomic(directory / "answers.json", json_text(receipt(spec, answers)))
+        write_atomic(directory / "answers.json", json_text(receipt(spec, answers, {})))
         deliver(directory, spec)
 
 
