@@ -95,13 +95,21 @@ function element(tag, text, cls) {
 }
 
 async function request(path, payload) {
-  const response = await fetch(path, payload === undefined ? {cache: "no-store"} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(data.error || "请求失败");
-    error.status = response.status;
+  let response;
+  try {
+    response = await fetch(path, payload === undefined ? {cache: "no-store"} : {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
+    });
+  } catch (_) {
+    throw new Error("无法连接到答题服务。");
+  }
+  // Forwarders and proxies may answer with an HTML error page instead of JSON.
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) {
+    const fallback = response.ok ? "答题服务返回了无法识别的内容" : "答题服务暂时不可用";
+    const error = new Error((data && data.error) || fallback + "（HTTP " + response.status + "）。");
+    // Only the paper service's own JSON can report a revision conflict.
+    if (data) error.status = response.status;
     throw error;
   }
   return data;
