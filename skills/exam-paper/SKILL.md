@@ -61,7 +61,7 @@ python3 "$SKILL_DIR/scripts/paper.py" serve ./round-01
 回执的 `status` 有两种：
 
 - `submitted`：用户点了「提交试卷」，必答题都已作答。
-- `closed`：用户直接关闭了页面。`missing` 列出没答的必答题。
+- `closed`：用户直接关闭了页面，10 秒内没有重新打开（`serve --close-grace 秒数` 可调）。`missing` 列出没答的必答题。手机切到后台不算关闭。
 
 拿到 `closed` 且 `missing` 不为空时，只在聊天里追问缺的那几题。用户在聊天里作答时，先停止这一轮的 `serve`，再把答复写成 JSON 并记录：
 

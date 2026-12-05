@@ -8,7 +8,13 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "exam-paper"
 sys.path.insert(0, str(SKILL / "scripts"))
 
-from model import answers_from_receipt, load_spec, receipt, validate_answers, validate_spec  # noqa: E402
+from model import (  # noqa: E402
+    answers_from_receipt,
+    load_spec,
+    receipt,
+    validate_answers,
+    validate_spec,
+)
 
 EXAMPLE = SKILL / "references" / "example.json"
 
@@ -53,11 +59,10 @@ class SpecValidation(unittest.TestCase):
                 suggest={"answer": " ", "reason": "r"}),
         }
         for name, change in cases.items():
-            with self.subTest(name):
-                spec = example()
-                change(spec)
-                with self.assertRaises(ValueError):
-                    validate_spec(spec)
+            spec = example()
+            change(spec)
+            with self.subTest(name), self.assertRaises(ValueError):
+                validate_spec(spec)
 
 
 class AnswersAndReceipts(unittest.TestCase):
@@ -75,9 +80,8 @@ class AnswersAndReceipts(unittest.TestCase):
 
     def test_rejects_invalid_notes(self):
         for notes in ({"acceptance": "x"}, {"unknown": "x"}, {"cutover": 1}, ["cutover"], None):
-            with self.subTest(notes=notes):
-                with self.assertRaises(ValueError):
-                    validate_answers(self.spec, {}, notes, final=False)
+            with self.subTest(notes=notes), self.assertRaises(ValueError):
+                validate_answers(self.spec, {}, notes, final=False)
 
     def test_submitted_receipt(self):
         answers = {"cutover": "other", "scope": ["posts", "comments"], "acceptance": "抽查 20 篇"}

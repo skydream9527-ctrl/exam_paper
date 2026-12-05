@@ -6,7 +6,14 @@ import json
 import sys
 from pathlib import Path
 
-from files import REMOTE_LINK_NOTE, json_text, links_markdown, serving_lock, set_paper_session, write_atomic
+from files import (
+    REMOTE_LINK_NOTE,
+    json_text,
+    links_markdown,
+    serving_lock,
+    set_paper_session,
+    write_atomic,
+)
 from model import answers_from_receipt, load_spec, receipt
 from render import render_handoff, render_markdown
 from server import PaperServer, https_endpoint
