@@ -1,21 +1,24 @@
-"""Run with python3 -m unittest discover -s tests."""
+"""End-to-end tests: run the CLI and talk to the answer service over HTTP."""
 
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "exam-paper"
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+EXAMPLE = SKILL / "references" / "example.json"
 CLI = [sys.executable, "-B", str(SKILL / "scripts" / "paper.py")]
+UTF8 = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+REQUIRED = {"cutover": "parallel", "scope": ["posts"]}
 
 
 class PaperRoundTrip(unittest.TestCase):
@@ -23,13 +26,14 @@ class PaperRoundTrip(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name) / "round"
-        self.create = [*CLI, "create", str(FIXTURES / "appointment.json"), "--out", str(self.directory)]
+        self.create = [*CLI, "create", str(EXAMPLE), "--out", str(self.directory)]
         subprocess.run(self.create, check=True, capture_output=True)
         self.serve = [*CLI, "serve", str(self.directory)]
+        self.reply = Path(tmp.name) / "reply.json"
 
     def launch(self, *options, expected_url="http://127.0.0.1:"):
         proc = subprocess.Popen([*self.serve, *options], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                                encoding="utf-8", env=UTF8)
         self.addCleanup(self.close, proc)
         # Limit the full test even if the waiter never advertises its URL.
         deadline = threading.Timer(20, proc.kill)
@@ -55,22 +59,29 @@ class PaperRoundTrip(unittest.TestCase):
         with response:
             return response.status, json.load(response)
 
-    def post(self, route, revision, answers):
-        data = json.dumps({"revision": revision, "answers": answers}).encode()
-        return self.request(self.url + route, {"Content-Type": "application/json"}, data)
+    def post(self, route, revision, answers, notes=None):
+        payload = {"revision": revision, "answers": answers}
+        if notes is not None:
+            payload["notes"] = notes
+        return self.request(self.url + route, {"Content-Type": "application/json"}, json.dumps(payload).encode())
 
-    def paper_markdown(self):
-        return (self.directory / "paper.md").read_text(encoding="utf-8")
+    def record(self, reply):
+        self.reply.write_text(json.dumps(reply, ensure_ascii=False), encoding="utf-8")
+        return subprocess.run([*CLI, "record", str(self.directory), str(self.reply)], check=False,
+                              capture_output=True, encoding="utf-8", timeout=5, env=UTF8)
+
+    def read(self, name):
+        return (self.directory / name).read_text(encoding="utf-8")
 
     def test_draft_restart_and_delivery(self):
         proc = self.launch()
-        self.assertIn(f"[打开本轮答题页]({self.url})", self.paper_markdown())
+        self.assertIn(f"[打开本轮答题页]({self.url})", self.read("paper.md"))
         duplicate = subprocess.run(self.serve, check=False, capture_output=True, timeout=5)
         self.assertNotEqual(duplicate.returncode, 0)
         self.assertNotEqual(subprocess.run(self.create, check=False, capture_output=True).returncode, 0)
 
-        draft = {"Q1": "public"}
-        self.assertEqual(self.post("draft", 0, draft), (200, {"revision": 1}))
+        draft, notes = {"cutover": "parallel"}, {"cutover": "并行期间每周同步一次"}
+        self.assertEqual(self.post("draft", 0, draft, notes), (200, {"revision": 1}))
         self.assertEqual(self.post("draft", 0, {})[0], 409)
         self.assertEqual(self.post("submit", 1, draft)[0], 400)
         self.assertFalse((self.directory / "answers.json").exists())
@@ -80,29 +91,67 @@ class PaperRoundTrip(unittest.TestCase):
         resumed = self.launch()
         with urlopen(self.url + "state", timeout=5) as response:
             state = json.load(response)
-        self.assertEqual(state["answers"], draft)
-        self.assertEqual(state["revision"], 1)
+        self.assertEqual((state["answers"], state["notes"], state["revision"]), (draft, notes, 1))
         self.assertFalse(state["submitted"])
-        for invalid in (["unknown"], ["created", "created"], "created"):
-            self.assertEqual(self.post("submit", 1, {**draft, "Q2": invalid})[0], 400)
-        self.assertEqual(self.post("submit", 1, {**draft, "Q2": ["created", "reminder"]})[0], 200)
+        self.assertEqual(state["spec"]["next"], "Agent 按你的决定搭建新站点并迁移内容")
+        for invalid in (["unknown"], ["posts", "posts"], "posts"):
+            self.assertEqual(self.post("submit", 1, {**draft, "scope": invalid})[0], 400)
+        chosen = {"cutover": "other", "scope": ["posts", "comments"]}
+        self.assertEqual(self.post("submit", 1, chosen)[0], 400)
+        self.assertEqual(self.post("submit", 1, chosen, {"cutover": "先迁移技术栏目"})[0], 200)
         output, errors = resumed.communicate(timeout=5)
         self.assertEqual(resumed.returncode, 0, errors)
         receipt = json.loads(output)
-        self.assertEqual(receipt, json.loads((self.directory / "answers.json").read_text()))
-        self.assertEqual(receipt["decisions"][0]["answer"], "public")
-        self.assertEqual(len(receipt["decisions"][1]["answer_labels"]), 2)
-        self.assertIsNone(receipt["decisions"][2]["answer"])
-        handoff_path = self.directory / "handoff.md"
-        handoff = handoff_path.read_text(encoding="utf-8")
-        self.assertIn("开发门店预约系统的首版", handoff)
-        self.assertIn("向所有顾客开放，用手机号验证身份", handoff)
-        self.assertIn("## 待确认的事项\n\n- Q3", handoff)
-        self.assertIn("[查看交接材料](handoff.md)", (self.directory / "paper.md").read_text(encoding="utf-8"))
-        handoff_path.unlink()
+        self.assertEqual(receipt, json.loads(self.read("answers.json")))
+        self.assertEqual((receipt["status"], receipt["score"]), ("submitted", {"total": 100, "answered": 75}))
+        cutover, scope, acceptance, _ = receipt["decisions"]
+        self.assertEqual((cutover["answer_labels"], cutover["note"]), (["其他"], "先迁移技术栏目"))
+        self.assertEqual(len(scope["answer_labels"]), 2)
+        self.assertIsNone(acceptance["answer"])
+        handoff = self.read("handoff.md")
+        self.assertIn("把现有的 WordPress 博客迁移到静态站点生成器", handoff)
+        self.assertIn("- 其他（见补充说明）", handoff)
+        self.assertIn("## 待确认的事项\n\n- acceptance", handoff)
+        self.assertIn("[查看交接材料](handoff.md)", self.read("paper.md"))
+        (self.directory / "handoff.md").unlink()
         reread = subprocess.run(self.serve, check=True, capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual(reread.stdout, output)
-        self.assertEqual(handoff_path.read_text(encoding="utf-8"), handoff)
+        self.assertEqual(self.read("handoff.md"), handoff)
+
+    def test_leaving_the_page_closes_the_paper(self):
+        self.assertNotEqual(subprocess.run([*self.serve, "--close-grace", "0"], check=False,
+                                           capture_output=True, timeout=5).returncode, 0)
+        proc = self.launch("--close-grace", "1")
+        self.assertEqual(self.post("leave", 0, {"cutover": "parallel"}), (200, {"revision": 1}))
+        output, errors = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0, errors)
+        closed = json.loads(output)
+        self.assertEqual((closed["status"], closed["missing"]), ("closed", ["scope"]))
+        self.assertEqual(closed["decisions"][0]["answer"], "parallel")
+        self.assertIn("用户直接关闭了答题页", self.read("handoff.md"))
+
+        # Required answers collected in chat complete the closed paper.
+        busy_free = self.record({"answers": {"scope": ["posts"]}})
+        self.assertEqual(busy_free.returncode, 0, busy_free.stderr)
+        completed = json.loads(busy_free.stdout)
+        self.assertEqual((completed["status"], completed["missing"]), ("submitted", []))
+        self.assertEqual(completed["decisions"][0]["answer"], "parallel")
+        self.assertIn("用户已提交试卷", self.read("handoff.md"))
+        self.assertNotEqual(self.record({"answers": {"acceptance": "抽查 20 篇"}}).returncode, 0)
+
+    def test_reopening_within_the_grace_period_keeps_waiting(self):
+        proc = self.launch("--close-grace", "1")
+        self.assertEqual(self.post("leave", 0, {"cutover": "big_bang"}), (200, {"revision": 1}))
+        self.assertEqual(self.request(self.url + "state")[1]["answers"], {"cutover": "big_bang"})
+        time.sleep(2)
+        self.assertIsNone(proc.poll())
+        self.assertFalse((self.directory / "answers.json").exists())
+
+        # A stale leave still starts the countdown but cannot overwrite newer answers.
+        self.assertEqual(self.post("leave", 0, {"cutover": "parallel"}), (200, {"revision": 1}))
+        output, errors = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0, errors)
+        self.assertEqual(json.loads(output)["decisions"][0]["answer"], "big_bang")
 
     def test_serving_survives_unwritable_paper_markdown(self):
         paper = self.directory / "paper.md"
@@ -112,44 +161,39 @@ class PaperRoundTrip(unittest.TestCase):
         proc = self.launch()
         # The warning follows the URL, so the URL stays the first line callers read.
         self.assertIn("答题页照常可用", proc.stderr.readline())
-        self.assertEqual(self.post("submit", 0, {"Q1": "public", "Q2": ["created"]})[0], 200)
+        self.assertEqual(self.post("submit", 0, REQUIRED)[0], 200)
         output, errors = proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, 0, errors)
-        self.assertEqual(json.loads(output)["decisions"][0]["answer"], "public")
+        self.assertEqual(json.loads(output)["decisions"][0]["answer"], "parallel")
 
     def test_record_answers_received_in_chat(self):
-        reply = self.directory.parent / "reply.json"
-        record = [*CLI, "record", str(self.directory), str(reply)]
-
-        def run_record(answers):
-            reply.write_text(json.dumps(answers, ensure_ascii=False), encoding="utf-8")
-            return subprocess.run(record, check=False, capture_output=True, encoding="utf-8", timeout=5,
-                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-
-        answers = {"Q1": "member", "Q2": ["reminder"], "Q3": "提前 2 小时内取消，需要人工确认。"}
+        reply = {"answers": {**REQUIRED, "acceptance": "首页和 20 篇文章抽查无误。"},
+                 "notes": {"cutover": "并行期间每周同步一次"}}
         # A waiting browser session owns the paper until it stops.
         proc = self.launch()
-        busy = run_record(answers)
+        busy = self.record(reply)
         self.assertNotEqual(busy.returncode, 0)
         self.assertIn("答题页仍在等待交卷", busy.stderr)
         proc.terminate()
         proc.wait(timeout=5)
 
-        incomplete = run_record({"Q1": "member"})
+        flat = self.record(REQUIRED)
+        self.assertNotEqual(flat.returncode, 0)
+        self.assertIn('"answers"', flat.stderr)
+        incomplete = self.record({"answers": {"cutover": "parallel"}})
         self.assertNotEqual(incomplete.returncode, 0)
-        self.assertIn("Q2", incomplete.stderr)
+        self.assertIn("scope", incomplete.stderr)
         self.assertFalse((self.directory / "answers.json").exists())
 
-        recorded = run_record(answers)
+        recorded = self.record(reply)
         self.assertEqual(recorded.returncode, 0, recorded.stderr)
         receipt = json.loads(recorded.stdout)
-        self.assertEqual(receipt, json.loads((self.directory / "answers.json").read_text(encoding="utf-8")))
-        self.assertEqual(receipt["decisions"][0]["answer_labels"], ["仅限现有会员，使用门店会员身份登录"])
-        handoff = (self.directory / "handoff.md").read_text(encoding="utf-8")
-        self.assertIn("> 提前 2 小时内取消，需要人工确认。", handoff)
-        self.assertIn("[查看交接材料](handoff.md)", self.paper_markdown())
+        self.assertEqual(receipt, json.loads(self.read("answers.json")))
+        self.assertEqual(receipt["decisions"][0]["note"], "并行期间每周同步一次")
+        self.assertIn("> 首页和 20 篇文章抽查无误。", self.read("handoff.md"))
+        self.assertIn("[查看交接材料](handoff.md)", self.read("paper.md"))
 
-        self.assertNotEqual(run_record(answers).returncode, 0)
+        self.assertNotEqual(self.record(reply).returncode, 0)
         reread = subprocess.run(self.serve, check=True, capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual(reread.stdout, recorded.stdout)
 
@@ -165,8 +209,8 @@ class PaperRoundTrip(unittest.TestCase):
         public_link = self.url
         # paper.md is shareable, so it must not carry the link that grants answering.
         token = urlsplit(public_link).path.strip("/").split("/")[-1]
-        self.assertNotIn(token, self.paper_markdown())
-        self.assertIn("答题链接由 Agent 单独发送", self.paper_markdown())
+        self.assertNotIn(token, self.read("paper.md"))
+        self.assertIn("答题链接由 Agent 单独发送", self.read("paper.md"))
         upstream = f"http://127.0.0.1:{port}"
         forwarded = upstream + urlsplit(public_link).path
         trimmed = upstream + urlsplit(public_link).path.removeprefix("/agent")
@@ -177,7 +221,7 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(self.request(trimmed + "state", headers)[0], 200)
         self.assertEqual(self.request(forwarded + "state", {**headers, "Host": "other.example.test"})[0], 404)
         self.assertEqual(self.request(upstream + "/agent/state", headers)[0], 404)
-        draft = {"revision": 0, "answers": {"Q1": "public"}}
+        draft = {"revision": 0, "answers": {"cutover": "parallel"}}
         draft_body = json.dumps(draft).encode()
         wrong_origin = {**headers, "Origin": "https://other.example.test"}
         self.assertEqual(self.request(forwarded + "draft", wrong_origin, draft_body)[0], 403)
@@ -188,14 +232,13 @@ class PaperRoundTrip(unittest.TestCase):
         resumed = self.launch(*options, expected_url=endpoint + "/")
         self.assertEqual(self.url, public_link)
         self.assertEqual(self.request(forwarded + "state", headers)[1]["answers"], draft["answers"])
-        answers = {"Q1": "public", "Q2": ["created"], "Q3": "用户在手机交卷。\nAgent 继续开发。"}
+        answers = {**REQUIRED, "acceptance": "用户在手机交卷。\nAgent 继续开发。"}
         submission = json.dumps({"revision": 1, "answers": answers}).encode()
         self.assertEqual(self.request(trimmed + "submit", headers, submission)[0], 200)
         output, errors = resumed.communicate(timeout=5)
         self.assertEqual(resumed.returncode, 0, errors)
-        self.assertEqual(json.loads(output)["decisions"][2]["answer"], answers["Q3"])
-        handoff = (self.directory / "handoff.md").read_text(encoding="utf-8")
-        self.assertIn("> 用户在手机交卷。\n> Agent 继续开发。", handoff)
+        self.assertEqual(json.loads(output)["decisions"][2]["answer"], answers["acceptance"])
+        self.assertIn("> 用户在手机交卷。\n> Agent 继续开发。", self.read("handoff.md"))
 
 
 if __name__ == "__main__":

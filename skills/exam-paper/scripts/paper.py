@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from files import REMOTE_LINK_NOTE, json_text, links_markdown, serving_lock, set_paper_session, write_atomic
-from model import load_spec, receipt
+from model import answers_from_receipt, load_spec, receipt
 from render import render_handoff, render_markdown
 from server import PaperServer, https_endpoint
 
@@ -59,28 +59,47 @@ def announce(directory, server, remote):
         print(warning, file=sys.stderr, flush=True)
 
 
-def serve(directory, bind, port, endpoint):
+def serve(directory, bind, port, endpoint, close_grace):
     spec = load_spec(directory / "spec.json")
     with serving_lock(directory):
         if not (directory / "answers.json").exists():
-            with PaperServer(directory, spec, bind, port, endpoint) as server:
+            with PaperServer(directory, spec, bind, port, endpoint, close_grace) as server:
                 announce(directory, server, remote=endpoint is not None)
                 server.serve_forever(poll_interval=0.1)
         deliver(directory, spec)
 
 
-def record(directory, reply_path):
-    """Submit answers collected in chat, producing the same receipt as the answer page."""
-    spec = load_spec(directory / "spec.json")
+REPLY_SHAPE = '回复须写成 {"answers": {题号: 答案}, "notes": {题号: 补充说明}}，notes 可省略。'
+
+
+def read_reply(reply_path):
     try:
-        answers = json.loads(reply_path.read_text(encoding="utf-8-sig"))
+        reply = json.loads(reply_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
         raise ValueError(f"{reply_path} 不是有效的 JSON：{exc}") from exc
+    if not isinstance(reply, dict) or not isinstance(reply.get("answers"), dict):
+        raise ValueError(REPLY_SHAPE)
+    notes = reply.get("notes", {})
+    if not isinstance(notes, dict):
+        raise ValueError(REPLY_SHAPE)
+    return reply["answers"], notes
+
+
+def record(directory, reply_path):
+    """Hand in answers collected in chat, or complete a paper that was closed unfinished."""
+    spec = load_spec(directory / "spec.json")
+    answers, notes = read_reply(reply_path)
     busy = "答题页仍在等待交卷。请先停止该 serve 进程，再记录聊天中的答案。"
     with serving_lock(directory, busy):
-        if (directory / "answers.json").exists():
-            raise ValueError("该试卷已交卷，不能重复记录。运行 serve 可读回原回执。")
-        write_atomic(directory / "answers.json", json_text(receipt(spec, answers, {})))
+        result = directory / "answers.json"
+        if result.exists():
+            previous = json.loads(result.read_text(encoding="utf-8"))
+            if not isinstance(previous, dict) or previous.get("status") != "closed":
+                raise ValueError("该试卷已交卷，不能重复记录。运行 serve 可读回原回执。")
+            # The reply only needs the answers that were missing when the page closed.
+            base_answers, base_notes = answers_from_receipt(previous)
+            answers, notes = {**base_answers, **answers}, {**base_notes, **notes}
+        write_atomic(result, json_text(receipt(spec, answers, notes)))
         deliver(directory, spec)
 
 
@@ -96,22 +115,26 @@ def main():
     wait.add_argument("--port", type=int, default=0, help="监听端口，默认自动分配")
     wait.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
                       help="监听地址，默认仅本机")
-    chat = commands.add_parser("record", help="记录在聊天中收到的答案并生成回执")
+    wait.add_argument("--close-grace", type=int, default=10, metavar="SECONDS",
+                      help="页面关闭后等待多少秒仍未重新打开就交卷，默认 10")
+    chat = commands.add_parser("record", help="记录在聊天中收到的答案，或补全关闭页面时未答完的试卷")
     chat.add_argument("directory", type=Path)
-    chat.add_argument("answers", type=Path, help="以题号为键的 UTF-8 JSON，格式同答题页的 answers")
+    chat.add_argument("reply", type=Path, help='UTF-8 JSON：{"answers": {...}, "notes": {...}}')
     args = parser.parse_args()
     if args.command == "serve":
         if not 0 <= args.port <= 65535:
             wait.error("--port 须介于 0 和 65535")
         if args.bind != "127.0.0.1" and args.public_url is None:
             wait.error("监听非本机地址时须提供 --public-url")
+        if args.close_grace < 1:
+            wait.error("--close-grace 至少为 1 秒")
     try:
         if args.command == "create":
             create(args.spec, args.out)
         elif args.command == "record":
-            record(args.directory, args.answers)
+            record(args.directory, args.reply)
         else:
-            serve(args.directory, args.bind, args.port, args.public_url)
+            serve(args.directory, args.bind, args.port, args.public_url, args.close_grace)
     except KeyboardInterrupt:
         print("已停止等待，可再次运行 serve 恢复。", file=sys.stderr)
         return 130

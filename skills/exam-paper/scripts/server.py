@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import secrets
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,23 +15,26 @@ from model import receipt, validate_answers
 
 
 class PaperServer(ThreadingHTTPServer):
-    def __init__(self, directory, spec, bind, port, endpoint):
+    def __init__(self, directory, spec, bind, port, endpoint, close_grace=10):
         self.directory = directory
         self.spec = spec
-        self.form_spec = {key: spec[key] for key in ("title", "context", "questions")}
+        self.form_spec = {key: spec[key] for key in ("title", "context", "next", "questions") if key in spec}
         self.page = (Path(__file__).resolve().parents[1] / "assets/paper.html").read_bytes()
         self.prefix = "/" + session_token(directory, endpoint is not None) + "/"
         self.edit_lock = threading.Lock()
+        self.close_grace = close_grace
+        self.close_timer = None
         self.submitted = False
-        self.answers = {}
-        self.revision = 0
+        self.answers, self.notes, self.revision = {}, {}, 0
         draft = directory / "draft.json"
         if draft.exists():
             saved = json.loads(draft.read_text(encoding="utf-8"))
             if not isinstance(saved, dict) or type(saved.get("revision")) is not int:
                 raise ValueError("草稿格式错误，无法恢复。")
-            validate_answers(spec, saved.get("answers"), {}, final=False)
-            self.answers, self.revision = saved["answers"], saved["revision"]
+            # Drafts saved before notes existed have no notes key.
+            notes = saved.get("notes", {})
+            validate_answers(spec, saved.get("answers"), notes, final=False)
+            self.answers, self.notes, self.revision = saved["answers"], notes, saved["revision"]
         super().__init__((bind, port), PaperHandler)
         local_host = f"127.0.0.1:{self.server_port}"
         local_origin = f"http://{local_host}"
@@ -48,23 +52,66 @@ class PaperServer(ThreadingHTTPServer):
                 self.prefixes.insert(0, public_prefix)
             self.url = public_origin + public_prefix
 
-    def record(self, data, final):
+    def record(self, data, kind):
+        """Handle a draft, submit or leave request. Callers hold edit_lock."""
         if not isinstance(data, dict) or type(data.get("revision")) is not int:
             raise ValueError("提交时需要提供整数版本号 revision。")
         if self.submitted:
             return 409, {"error": "试卷已经提交。"}
+        answers, notes = data.get("answers"), data.get("notes", {})
+        validate_answers(self.spec, answers, notes, final=kind == "submit")
+        if kind == "leave":
+            # An in-flight draft may already own this revision; keep the newer answers then.
+            if data["revision"] == self.revision:
+                self.save_draft(answers, notes)
+            self.schedule_close()
+            return 200, {"revision": self.revision}
         if data["revision"] != self.revision:
             return 409, {"error": "草稿已在另一页面更新，请刷新后复核。"}
-        answers = data.get("answers")
-        validate_answers(self.spec, answers, {}, final=final)
-        revision = self.revision + 1
-        if final:
-            write_atomic(self.directory / "answers.json", json_text(receipt(self.spec, answers, {})))
+        if kind == "submit":
+            write_atomic(self.directory / "answers.json", json_text(receipt(self.spec, answers, notes)))
+            self.revision, self.answers, self.notes, self.submitted = self.revision + 1, answers, notes, True
         else:
-            draft = {"revision": revision, "answers": answers}
-            write_atomic(self.directory / "draft.json", json_text(draft))
-        self.revision, self.answers, self.submitted = revision, answers, final
-        return 200, {"revision": revision}
+            self.save_draft(answers, notes)
+        return 200, {"revision": self.revision}
+
+    def save_draft(self, answers, notes):
+        revision = self.revision + 1
+        draft = {"revision": revision, "answers": answers, "notes": notes}
+        write_atomic(self.directory / "draft.json", json_text(draft))
+        self.revision, self.answers, self.notes = revision, answers, notes
+
+    def touch(self):
+        """Any request from the page means it is open again, so cancel a pending close."""
+        with self.edit_lock:
+            self.cancel_close()
+
+    def cancel_close(self):
+        if self.close_timer is not None:
+            self.close_timer.cancel()
+            self.close_timer = None
+
+    def schedule_close(self):
+        self.cancel_close()
+        timer = threading.Timer(self.close_grace, lambda: self.close_after_leave(timer))
+        timer.daemon = True
+        self.close_timer = timer
+        timer.start()
+
+    def close_after_leave(self, timer):
+        with self.edit_lock:
+            # A newer request may have cancelled or replaced this countdown.
+            if self.submitted or self.close_timer is not timer:
+                return
+            self.close_timer = None
+            closed = receipt(self.spec, self.answers, self.notes, status="closed")
+            try:
+                write_atomic(self.directory / "answers.json", json_text(closed))
+            except OSError as exc:
+                print(f"页面已关闭，但未能写入回执，继续等待：{exc}", file=sys.stderr, flush=True)
+                return
+            self.submitted = True
+        self.shutdown()
 
 
 class PaperHandler(BaseHTTPRequestHandler):
@@ -92,6 +139,7 @@ class PaperHandler(BaseHTTPRequestHandler):
         if self.headers.get("Host", "").lower() in self.server.hosts:
             for prefix in self.server.prefixes:
                 if self.path.startswith(prefix):
+                    self.server.touch()
                     return self.path[len(prefix):]
         self.respond(404, {"error": "无效的试卷地址。"})
         return None
@@ -107,6 +155,7 @@ class PaperHandler(BaseHTTPRequestHandler):
                 state = {
                     "spec": self.server.form_spec,
                     "answers": self.server.answers,
+                    "notes": self.server.notes,
                     "revision": self.server.revision,
                     "submitted": self.server.submitted,
                 }
@@ -118,7 +167,7 @@ class PaperHandler(BaseHTTPRequestHandler):
         route = self.route()
         if route is None:
             return
-        if route not in ("draft", "submit"):
+        if route not in ("draft", "submit", "leave"):
             self.respond(404, {"error": "找不到该操作。"})
             return
         origin = self.headers.get("Origin")
@@ -135,7 +184,7 @@ class PaperHandler(BaseHTTPRequestHandler):
                 return
             data = json.loads(self.rfile.read(length).decode("utf-8"))
             with self.server.edit_lock:
-                status, result = self.server.record(data, route == "submit")
+                status, result = self.server.record(data, route)
         except (ValueError, RecursionError) as exc:
             self.respond(400, {"error": str(exc)})
             return
