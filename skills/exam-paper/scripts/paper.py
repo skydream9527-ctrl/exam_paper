@@ -283,14 +283,27 @@ def deliver(directory, spec):
     print(json_text(submitted), end="")
 
 
+def announce(directory, server, remote):
+    """Mirror the session in paper.md, then print the answer URL as the first stderr line."""
+    warning = None
+    try:
+        # Update paper.md first so it is current once the URL is handed over.
+        local_link = links_markdown(("打开本轮答题页", server.url))
+        set_paper_session(directory, REMOTE_LINK_NOTE if remote else local_link)
+    except (OSError, UnicodeError) as exc:
+        # paper.md may be locked by a viewer on Windows; it only mirrors the link.
+        warning = f"无法更新 paper.md 的答题链接，答题页照常可用：{exc}"
+    print(server.url, file=sys.stderr, flush=True)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
+
+
 def serve(directory, bind, port, endpoint):
     spec = load_spec(directory / "spec.json")
     with serving_lock(directory):
         if not (directory / "answers.json").exists():
             with PaperServer(directory, spec, bind, port, endpoint) as server:
-                local_link = links_markdown(("打开本轮答题页", server.url))
-                set_paper_session(directory, REMOTE_LINK_NOTE if endpoint else local_link)
-                print(server.url, file=sys.stderr, flush=True)
+                announce(directory, server, remote=endpoint is not None)
                 server.serve_forever(poll_interval=0.1)
         deliver(directory, spec)
 

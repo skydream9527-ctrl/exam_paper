@@ -103,6 +103,19 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(reread.stdout, output)
         self.assertEqual(handoff_path.read_text(encoding="utf-8"), handoff)
 
+    def test_serving_survives_unwritable_paper_markdown(self):
+        paper = self.directory / "paper.md"
+        paper.unlink()
+        # A directory makes reading or replacing paper.md fail on every platform.
+        paper.mkdir()
+        proc = self.launch()
+        # The warning follows the URL, so the URL stays the first line callers read.
+        self.assertIn("答题页照常可用", proc.stderr.readline())
+        self.assertEqual(self.post("submit", 0, {"Q1": "public", "Q2": ["created"]})[0], 200)
+        output, errors = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0, errors)
+        self.assertEqual(json.loads(output)["decisions"][0]["answer"], "public")
+
     def test_record_answers_received_in_chat(self):
         reply = self.directory.parent / "reply.json"
         record = [*CLI, "record", str(self.directory), str(reply)]
