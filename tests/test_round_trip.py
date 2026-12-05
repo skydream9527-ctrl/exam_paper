@@ -141,6 +141,39 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertIn("用户已提交试卷", self.read("handoff.md"))
         self.assertNotEqual(self.record({"answers": {"acceptance": "抽查 20 篇"}}).returncode, 0)
 
+    def open_presence(self, page, visible):
+        parts = urlsplit(self.url)
+        sock = socket.create_connection((parts.hostname, parts.port), timeout=5)
+        self.addCleanup(sock.close)
+        target = f"{parts.path}presence?page={page}&visible={int(visible)}"
+        sock.sendall(f"GET {target} HTTP/1.1\r\nHost: {parts.netloc}\r\n\r\n".encode())
+        received = b""
+        while b": open" not in received:
+            chunk = sock.recv(1024)
+            self.assertTrue(chunk, received)
+            received += chunk
+        self.assertIn(b"text/event-stream", received)
+        return sock
+
+    def test_a_vanished_visible_page_closes_the_paper(self):
+        proc = self.launch("--close-grace", "1")
+        self.assertEqual(self.post("draft", 0, {"cutover": "parallel"})[0], 200)
+        # A page that went to the background (a phone switching apps) may lose its
+        # connection without being closed, so the paper stays open.
+        background = self.open_presence("phone", visible=True)
+        hidden = json.dumps({"page": "phone", "visible": False}).encode()
+        self.assertEqual(self.request(self.url + "presence", {"Content-Type": "application/json"}, hidden)[0], 200)
+        background.close()
+        time.sleep(2)
+        self.assertIsNone(proc.poll())
+        # Embedded browsers can destroy a visible tab without firing pagehide;
+        # only its dropped connection tells the service the page is gone.
+        self.open_presence("pane", visible=True).close()
+        output, errors = proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0, errors)
+        closed = json.loads(output)
+        self.assertEqual((closed["status"], closed["decisions"][0]["answer"]), ("closed", "parallel"))
+
     def test_reopening_within_the_grace_period_keeps_waiting(self):
         proc = self.launch("--close-grace", "1")
         self.assertEqual(self.post("leave", 0, {"cutover": "big_bang"}), (200, {"revision": 1}))

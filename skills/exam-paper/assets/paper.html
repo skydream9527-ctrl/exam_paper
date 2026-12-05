@@ -8,84 +8,131 @@
   <link rel="icon" href="data:,">
   <title>项目决策确认卷</title>
   <style>
-    :root { --ink: #192e29; --muted: #586860; --green: #245840; --pale: #f0f5ef; --line: #d4dbd1; --serif: Georgia, "Songti SC", SimSun, serif; }
+    :root { --ink: #192e29; --muted: #586860; --green: #245840; --pale: #f0f5ef; --line: #d4dbd1; --red: #9b352a; --serif: Georgia, "Songti SC", SimSun, serif; }
     * { box-sizing: border-box; }
     body { margin: 0; background: #eeefe9; color: var(--ink); font: 16px/1.65 system-ui, -apple-system, "PingFang SC", sans-serif; }
     main { width: min(840px, 100%); margin: 38px auto 64px; padding: clamp(22px, 6vw, 64px); background: #fffef9; border: 1px solid var(--line); box-shadow: 0 8px 30px #1a2f2310; }
-    header { border-top: 4px solid var(--ink); padding: 16px 0 22px; border-bottom: 3px double var(--ink); }
-    .meta, .paper-status, .actions, .qcap { display: flex; align-items: center; flex-wrap: wrap; gap: .5em 1em; }
+    header { border-top: 4px solid var(--ink); padding: 16px 0 18px; border-bottom: 3px double var(--ink); }
+    .meta, .paper-status, .actions, .qcap, .roles { display: flex; align-items: center; flex-wrap: wrap; gap: .5em 1em; }
     .meta, .paper-status { justify-content: space-between; }
     .meta { color: var(--muted); font-size: .83rem; letter-spacing: .04em; }
     .meta strong { color: var(--green); letter-spacing: .12em; }
     h1 { margin: 1rem 0 .6rem; font: 700 clamp(1.8rem, 5vw, 2.8rem)/1.25 var(--serif); overflow-wrap: anywhere; }
+    .roles { font-size: .95rem; gap: .4em 1.4em; }
+    .roles b { color: var(--muted); font-weight: 500; margin-right: .35em; }
     p { margin: .5em 0; }
-    #context, .prompt, .impact, .choice span { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #context, .prompt, .background, .impact, .option, .suggest, .recap span { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .intro { padding: 4px 0 20px; border-bottom: 1px solid var(--line); }
+    .intro h2 { font: 700 1.05rem var(--serif); margin: 1.3rem 0 .4rem; }
+    #rules { margin: 0; padding-left: 1.4em; color: var(--muted); font-size: .94rem; }
     #context { color: var(--muted); }
-    fieldset { min-width: 0; border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 24px 0; }
+    .overview { list-style: none; margin: 0; padding: 0; }
+    .overview a { display: grid; grid-template-columns: 1.6em 1fr auto auto; align-items: baseline; gap: .1em .8em; padding: .45em 0; color: inherit; text-decoration: none; border-bottom: 1px dashed var(--line); }
+    .overview a:hover .ov-prompt { text-decoration: underline; }
+    .ov-number { font: 700 1rem var(--serif); color: var(--green); }
+    .ov-score { font-variant-numeric: tabular-nums; font-weight: 650; }
+    .bar { grid-column: 2 / -1; height: 5px; background: var(--pale); border-radius: 3px; overflow: hidden; }
+    .bar span { display: block; height: 100%; background: var(--green); }
+    .req { color: var(--muted); font-size: .85rem; }
+    .req.required { color: var(--red); font-weight: 600; }
+    fieldset { min-width: 0; border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 26px 0; scroll-margin-top: 3.5rem; }
     legend { float: left; width: 100%; padding: 0; }
     legend + * { clear: both; }
-    .qcap { color: var(--muted); font-size: .85rem; }
-    .number { overflow-wrap: anywhere; font: 700 1.25rem var(--serif); color: var(--green); }
-    .weight { margin-left: auto; font-variant-numeric: tabular-nums; }
-    .prompt { display: block; font: 600 1.2rem/1.55 var(--serif); margin: .5rem 0 .25rem; }
-    .impact { color: var(--muted); font-size: .92rem; padding-bottom: .5em; margin: 0; }
-    .choice { display: flex; align-items: baseline; gap: .75em; cursor: pointer; background: white; border: 1px solid var(--line); border-radius: 5px; padding: .65em .8em; margin-top: .4em; min-height: 44px; }
+    .qhead { display: flex; align-items: baseline; gap: .5em; }
+    .number { font: 700 1.25rem var(--serif); color: var(--green); }
+    .prompt { font: 600 1.2rem/1.55 var(--serif); }
+    .score { margin-left: auto; padding-left: .6em; white-space: nowrap; font: 700 1.6rem var(--serif); color: var(--green); font-variant-numeric: tabular-nums; }
+    .score small { font: 500 .8rem system-ui, sans-serif; margin-left: .2em; color: var(--muted); }
+    .qcap { color: var(--muted); font-size: .85rem; margin: .2rem 0 .3rem; }
+    .background, .impact { color: var(--muted); font-size: .93rem; margin: .35em 0; }
+    .background b, .impact b, .suggest b { color: var(--ink); font-weight: 600; margin-right: .5em; }
+    .choice { display: flex; align-items: baseline; gap: .7em; cursor: pointer; background: white; border: 1px solid var(--line); border-radius: 5px; padding: .65em .8em; margin-top: .45em; min-height: 44px; }
     .choice:hover, .choice:focus-within { border-color: #77967e; }
     .choice:has(input:checked) { border-color: var(--green); background: var(--pale); }
     .choice input { flex-shrink: 0; width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--green); align-self: start; margin-top: .27rem; }
-    textarea { width: 100%; min-height: 6.5rem; display: block; resize: vertical; border: 1px solid #a3afa2; background: white; color: inherit; font: inherit; border-radius: 5px; padding: .65rem .8rem; }
+    .letter { font-weight: 700; color: var(--green); min-width: 1.1em; }
+    .option { display: flex; flex-direction: column; }
+    .detail { color: var(--muted); font-size: .9rem; }
+    .suggest { margin: .8em 0 0; padding: .6em .85em; border-left: 3px solid #b08a2e; background: #fbf7ea; font-size: .93rem; }
+    .suggest .reason { display: block; color: var(--muted); }
+    textarea { width: 100%; min-height: 6.5rem; display: block; resize: vertical; border: 1px solid #a3afa2; background: white; color: inherit; font: inherit; border-radius: 5px; padding: .65rem .8rem; margin-top: .5em; }
+    .note { display: block; margin-top: .7em; }
+    .note-label { font-size: .9rem; color: var(--muted); }
+    .note textarea { min-height: 4.5rem; margin-top: .25em; }
     :focus-visible { outline: 3px solid #4877a1; outline-offset: 2px; }
-    .invalid { border-left: 3px solid #9b352a; padding-left: .8em; }
+    .invalid { border-left: 3px solid var(--red); padding-left: .8em; }
     footer { padding-top: 1rem; }
-    .paper-status { padding: .6rem 0; font-size: .9rem; color: var(--muted); border-bottom: 1px solid var(--line); background: #fffef9; }
+    .paper-status { padding: .6rem 0; font-size: .9rem; color: var(--muted); border-bottom: 1px solid var(--line); background: #fffef9; position: sticky; top: 0; z-index: 1; }
     #message { margin: .6rem 0; color: #873a28; white-space: pre-wrap; overflow-wrap: anywhere; }
     .foot-note { font-size: .88rem; color: var(--muted); }
-    .actions { margin-top: 1rem; gap: .7em; }
+    .actions { margin-top: 1rem; }
     button { cursor: pointer; font-family: inherit; font-size: .96rem; color: var(--ink); background: #fffef9; border: 1px solid #9daaa0; border-radius: 5px; padding: .7rem 1rem; min-height: 44px; }
     button:hover { background: var(--pale); }
-    button[type=submit] { background: var(--green); border-color: var(--green); color: white; font-weight: 650; }
+    button[type=submit] { background: var(--green); border-color: var(--green); color: white; font-weight: 650; padding-inline: 2rem; }
     button:disabled { opacity: .6; cursor: default; }
-    #done { margin-top: 1.4rem; padding: 1rem; border-left: 3px solid var(--green); background: var(--pale); }
+    .link-button { min-height: 0; margin-top: .6em; padding: .2rem 0; border: 0; background: none; color: var(--green); text-decoration: underline; font-size: .9rem; }
+    .link-button:hover { background: none; }
+    #done { margin-top: 1.4rem; padding: 1rem 1.2rem; border-left: 3px solid var(--green); background: var(--pale); }
     #done h2 { font: 700 1.4rem var(--serif); margin: 0; }
+    .recap { margin: .8rem 0 0; padding-left: 1.4em; }
+    .recap li { margin: .5em 0; }
+    .recap span { display: block; }
+    .recap-answer { font-weight: 600; }
+    .recap-answer.empty { color: var(--muted); font-weight: 400; }
+    .recap-note { color: var(--muted); font-size: .92rem; }
     [hidden] { display: none !important; }
     @media(max-width: 640px) {
       main { margin: 0; min-height: 100vh; border-width: 0; box-shadow: none; }
-      .paper-status { position: sticky; top: 0; z-index: 1; }
       .choice input, textarea { scroll-margin-top: 4rem; }
+      .overview a { grid-template-columns: 1.6em 1fr auto; }
+      .overview .req { display: none; }
     }
-    @media print { body, main { background: white; } main { padding: 0; margin: 0; border: 0; box-shadow: none; } .actions, .paper-status, #message, #retry { display: none; } fieldset { break-inside: avoid; } }
+    @media print { body, main { background: white; } main { padding: 0; margin: 0; border: 0; box-shadow: none; } .actions, .paper-status, #message, #retry, .link-button { display: none; } fieldset { break-inside: avoid; } }
   </style>
 </head>
 <body>
   <main>
     <header>
       <div class="meta"><strong>项目决策确认卷</strong><span id="summary"></span></div>
-      <h1 id="title">正在读取试卷…</h1><p id="context" hidden></p>
+      <h1 id="title">正在读取试卷…</h1>
+      <p class="roles" id="roles" hidden></p>
     </header>
     <noscript>请启用 JavaScript 以填写试卷，或阅读试卷目录中的 paper.md。</noscript>
     <form id="form" hidden novalidate>
       <div class="paper-status"><span id="progress"></span><span id="save" role="status"></span></div>
+      <section class="intro">
+        <h2>答题须知</h2><ol id="rules"></ol>
+        <h2>本轮背景</h2><p id="context"></p>
+        <h2>分值总览</h2><ol class="overview" id="overview"></ol>
+      </section>
       <div id="questions"></div>
       <footer>
-        <p class="foot-note" id="help">直接关闭页面会保留已保存的草稿。下方两个按钮均会提交答案。</p>
-        <div class="actions" id="controls">
-          <button type="submit">提交试卷</button><button id="close" type="button">完成并关闭</button>
-        </div>
+        <p class="foot-note" id="help">草稿会自动保存。点「提交试卷」或直接关闭本页，都会把答卷交给 Agent。</p>
+        <div class="actions" id="controls"><button type="submit">提交试卷</button></div>
       </footer>
     </form>
     <p id="message" role="alert"></p>
     <button id="retry" type="button" hidden></button>
     <section id="done" role="status" tabindex="-1" hidden>
-      <h2>已交卷</h2><p>答案已保存，Agent 可以继续工作。你可以关闭此页。</p>
+      <h2>已交卷</h2><p>Agent 已收到你的答卷，会接着工作。你可以关闭此页。</p>
+      <ol class="recap" id="recap"></ol>
     </section>
   </main>
 <script>
 "use strict";
 const byId = id => document.getElementById(id);
 const form = byId("form");
-const controls = new Map();
-let spec, revision, answers, savedVersion, editVersion;
+const TYPES = {single: "单选", multi: "多选", text: "简答"};
+const OTHER = "other";
+const OTHER_OPTION = {id: OTHER, label: "其他", detail: "选项都不合适时选它，并在下方写明你的想法。"};
+const DEFAULT_NEXT = "Agent 按你的答案继续当前任务";
+const groups = new Map();
+const noteBoxes = new Map();
+let spec, revision, answers, notes, savedVersion, editVersion;
 let write = null, timer = null, conflict = false, submitting = false, submitted = false;
+// Identifies this tab to the service; the presence stream below tells it when the tab is gone.
+const pageId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+let presence = null;
 
 function element(tag, text, cls) {
   const node = document.createElement(tag);
@@ -94,11 +141,16 @@ function element(tag, text, cls) {
   return node;
 }
 
-async function request(path, payload) {
+const letter = index => String.fromCharCode(65 + index);
+const total = () => spec.questions.reduce((sum, q) => sum + q.weight, 0);
+const optionsOf = q => q.allow_other ? [...q.options, OTHER_OPTION] : q.options;
+const payload = () => ({revision, answers, notes});
+
+async function request(path, body, keepalive) {
   let response;
   try {
-    response = await fetch(path, payload === undefined ? {cache: "no-store"} : {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
+    response = await fetch(path, body === undefined ? {cache: "no-store"} : {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), keepalive: !!keepalive,
     });
   } catch (_) {
     throw new Error("无法连接到答题服务。");
@@ -141,16 +193,22 @@ function hasAnswer(id) {
   return Array.isArray(value) ? value.length > 0 : typeof value === "string" && value.trim() !== "";
 }
 
-function progress() {
-  const count = spec.questions.filter(q => hasAnswer(q.id)).length;
-  byId("progress").textContent = "已答 " + count + " / " + spec.questions.length + " 题";
+function choseOther(id) {
+  const value = answers[id];
+  return value === OTHER || (Array.isArray(value) && value.includes(OTHER));
 }
 
-function edited(question, value) {
-  answers[question.id] = value;
-  if (!hasAnswer(question.id)) delete answers[question.id];
+const hasNote = id => typeof notes[id] === "string" && notes[id].trim() !== "";
+
+function progress() {
+  const answered = spec.questions.filter(q => hasAnswer(q.id));
+  const covered = answered.reduce((sum, q) => sum + q.weight, 0);
+  byId("progress").textContent = "已答 " + answered.length + "/" + spec.questions.length + " 题 · 已覆盖 " + covered + "/" + total() + " 分";
+}
+
+function changed(q) {
   editVersion++;
-  controls.get(question.id).classList.remove("invalid");
+  groups.get(q.id).classList.remove("invalid");
   progress();
   byId("message").textContent = "";
   byId("retry").hidden = true;
@@ -159,12 +217,25 @@ function edited(question, value) {
   timer = setTimeout(saveDraft, 300);
 }
 
+function edited(q, value) {
+  answers[q.id] = value;
+  if (!hasAnswer(q.id)) delete answers[q.id];
+  if (q.type !== "text") syncNote(q);
+  changed(q);
+}
+
+function noted(q, text) {
+  notes[q.id] = text;
+  if (!hasNote(q.id)) delete notes[q.id];
+  changed(q);
+}
+
 function saveDraft() {
   if (write || conflict || submitting || submitted || savedVersion === editVersion) return write;
   const version = editVersion;
   byId("save").textContent = "正在保存…";
   // Serialize writes. Edits made during an in-flight save get their own revision.
-  write = request("draft", {revision, answers}).then(data => {
+  write = request("draft", payload()).then(data => {
     revision = data.revision;
     savedVersion = version;
     byId("retry").hidden = true;
@@ -175,72 +246,222 @@ function saveDraft() {
   return write;
 }
 
+function labelled(name, text, cls) {
+  const paragraph = element("p", undefined, cls);
+  paragraph.append(element("b", name), element("span", text));
+  return paragraph;
+}
+
+function requirement(q) {
+  return element("span", q.required ? "必答" : "选答", q.required ? "req required" : "req");
+}
+
+function choiceText(q, ids) {
+  const options = optionsOf(q);
+  return ids.map(id => {
+    const index = options.findIndex(option => option.id === id);
+    return letter(index) + ". " + options[index].label;
+  }).join("、");
+}
+
+function showIntro() {
+  const roles = [["出卷", "Agent"], ["答题", "你"], ["交卷后", spec.next || DEFAULT_NEXT]].map(([name, value]) => {
+    const role = element("span");
+    role.append(element("b", name), element("span", value));
+    return role;
+  });
+  byId("roles").replaceChildren(...roles);
+  byId("roles").hidden = false;
+  const rules = [
+    "本卷共 " + spec.questions.length + " 题，满分 " + total() + " 分。分值代表这个决定对项目的影响，分越高越值得细想。",
+    "标「必答」的题答完才能交卷。选答题拿不准可以留空，Agent 会当作待定。",
+  ];
+  const choices = spec.questions.filter(q => q.type !== "text");
+  if (choices.length) {
+    rules.push("选择题可以附补充说明。" + (choices.some(q => q.allow_other) ? "选项都不合适时，选「其他」并写明想法。" : ""));
+  }
+  rules.push("点下方「提交试卷」或直接关闭本页，都会交卷。");
+  byId("rules").replaceChildren(...rules.map(text => element("li", text)));
+  byId("context").textContent = spec.context;
+  const highest = Math.max(...spec.questions.map(q => q.weight));
+  byId("overview").replaceChildren(...spec.questions.map((q, index) => {
+    const link = element("a");
+    link.href = "#q-" + (index + 1);
+    const bar = element("span", undefined, "bar");
+    const fill = element("span");
+    fill.style.width = (q.weight / highest * 100) + "%";
+    bar.append(fill);
+    link.append(element("span", String(index + 1), "ov-number"), element("span", q.prompt, "ov-prompt"),
+      element("span", q.weight + " 分", "ov-score"), requirement(q), bar);
+    const item = element("li");
+    item.append(link);
+    return item;
+  }));
+}
+
+function suggestion(q) {
+  const answer = q.suggest.answer;
+  const shown = q.type === "text" ? answer : choiceText(q, Array.isArray(answer) ? answer : [answer]);
+  const box = element("p", undefined, "suggest");
+  box.append(element("b", "Agent 建议"), element("span", shown), element("span", "理由：" + q.suggest.reason, "reason"));
+  return box;
+}
+
+function openNote(box) {
+  box.wrap.hidden = false;
+  box.toggle.hidden = true;
+}
+
+function syncNote(q) {
+  const box = noteBoxes.get(q.id);
+  const other = choseOther(q.id);
+  box.label.textContent = other ? "请写明你的想法（必填）" : "补充说明（可选）";
+  if (other || hasNote(q.id)) openNote(box);
+}
+
+function noteBlock(q, number) {
+  const toggle = element("button", "添加补充说明", "link-button");
+  toggle.type = "button";
+  const wrap = element("label", undefined, "note");
+  wrap.hidden = true;
+  const label = element("span", undefined, "note-label");
+  const area = element("textarea");
+  area.setAttribute("aria-label", "第 " + number + " 题的补充说明");
+  area.value = notes[q.id] || "";
+  area.addEventListener("input", () => noted(q, area.value));
+  wrap.append(label, area);
+  const box = {toggle, wrap, label, area};
+  toggle.addEventListener("click", () => { openNote(box); area.focus(); });
+  noteBoxes.set(q.id, box);
+  return [toggle, wrap];
+}
+
+function showChoices(q, number, group) {
+  const inputs = [];
+  const value = () => q.type === "single"
+    ? (inputs.find(input => input.checked) || {value: ""}).value
+    : inputs.filter(input => input.checked).map(input => input.value);
+  optionsOf(q).forEach((option, index) => {
+    const choice = element("label", undefined, "choice");
+    const input = element("input");
+    input.type = q.type === "single" ? "radio" : "checkbox";
+    input.name = "question-" + number;
+    input.value = option.id;
+    const current = answers[q.id];
+    input.checked = q.type === "single" ? current === option.id : (current || []).includes(option.id);
+    input.addEventListener("change", () => edited(q, value()));
+    inputs.push(input);
+    const text = element("span", undefined, "option");
+    text.append(element("span", option.label));
+    if (option.detail) text.append(element("span", option.detail, "detail"));
+    choice.append(input, element("span", letter(index), "letter"), text);
+    group.append(choice);
+  });
+  if (q.type === "single" && !q.required) {
+    const clear = element("button", "清除选择", "link-button");
+    clear.type = "button";
+    clear.addEventListener("click", () => { inputs.forEach(input => { input.checked = false; }); edited(q, ""); });
+    group.append(clear, element("br"));
+  }
+}
+
 function showQuestion(q, index) {
+  const number = index + 1;
   const group = element("fieldset");
-  controls.set(q.id, group);
+  group.id = "q-" + number;
+  groups.set(q.id, group);
   const legend = element("legend");
+  const head = element("span", undefined, "qhead");
+  const score = element("span", String(q.weight), "score");
+  score.append(element("small", "分"));
+  head.append(element("span", number + ".", "number"), element("span", q.prompt, "prompt"), score);
   const cap = element("span", undefined, "qcap");
-  cap.append(element("span", q.id, "number"),
-    element("span", {single:"单选题", multi:"多选题", text:"简答题"}[q.type]),
-    element("span", q.required ? "必答" : "选答"), element("span", "权重 " + q.weight + " 分", "weight"));
-  legend.append(cap, element("span", q.prompt, "prompt"));
-  const impact = element("p", "影响：" + q.impact, "impact");
-  impact.id = "impact-" + index;
+  cap.append(element("span", TYPES[q.type] + "题"), requirement(q));
+  legend.append(head, cap);
+  group.append(legend);
+  if (q.background) group.append(labelled("背景", q.background, "background"));
+  const impact = labelled("影响", q.impact, "impact");
+  impact.id = "impact-" + number;
   group.setAttribute("aria-describedby", impact.id);
-  group.append(legend, impact);
+  group.append(impact);
   if (q.type === "text") {
+    if (q.suggest) group.append(suggestion(q));
     const area = element("textarea");
-    area.setAttribute("aria-label", q.prompt);
+    area.setAttribute("aria-label", "第 " + number + " 题的回答");
     area.value = answers[q.id] || "";
     area.addEventListener("input", () => edited(q, area.value));
     group.append(area);
   } else {
-    const inputs = [];
-    for (const option of q.options) {
-      const choice = element("label", undefined, "choice");
-      const input = element("input");
-      input.type = q.type === "single" ? "radio" : "checkbox";
-      input.name = "question-" + index;
-      input.value = option.id;
-      input.checked = q.type === "single" ? answers[q.id] === option.id : (answers[q.id] || []).includes(option.id);
-      inputs.push(input);
-      input.addEventListener("change", () => edited(q, q.type === "single" ? input.value : inputs.filter(i => i.checked).map(i => i.value)));
-      choice.append(input, element("span", option.label));
-      group.append(choice);
-    }
-    if (q.type === "single" && !q.required) {
-      const clear = element("button", "清除选择");
-      clear.type = "button";
-      clear.addEventListener("click", () => { inputs.forEach(i => { i.checked = false; }); edited(q, ""); });
-      group.append(clear);
-    }
+    showChoices(q, number, group);
+    if (q.suggest) group.append(suggestion(q));
+    group.append(...noteBlock(q, number));
+    syncNote(q);
   }
   byId("questions").append(group);
 }
 
 function lock(locked) {
-  controls.forEach(group => { group.disabled = locked; });
+  groups.forEach(group => { group.disabled = locked; });
   for (const button of byId("controls").querySelectorAll("button")) button.disabled = locked;
 }
 
-function done(closePage) {
+function recapItem(q) {
+  const item = element("li");
+  const answered = hasAnswer(q.id);
+  const value = answers[q.id];
+  const shown = !answered ? "未作答" : q.type === "text" ? value : choiceText(q, Array.isArray(value) ? value : [value]);
+  item.append(element("span", q.prompt), element("span", shown, answered ? "recap-answer" : "recap-answer empty"));
+  if (hasNote(q.id)) item.append(element("span", "补充说明：" + notes[q.id], "recap-note"));
+  return item;
+}
+
+function watchPresence() {
+  // Some embedded browsers destroy a closed tab without firing pagehide.
+  // The service notices this open stream drop and treats a visible tab as closed.
+  if (presence || submitted || typeof EventSource === "undefined") return;
+  presence = new EventSource("presence?page=" + pageId + "&visible=" + (document.hidden ? 0 : 1));
+}
+
+function reportVisibility() {
+  // A tab in the background (a phone switching apps) may lose its stream without being closed.
+  if (!presence || submitted) return;
+  request("presence", {page: pageId, visible: !document.hidden}, true).catch(() => {});
+}
+
+function done() {
   submitted = true;
+  if (presence) presence.close();
+  presence = null;
   lock(true);
   byId("controls").hidden = byId("retry").hidden = byId("help").hidden = true;
   byId("message").textContent = "";
-  byId("save").textContent = "已提交";
+  byId("save").textContent = "已交卷";
+  byId("recap").replaceChildren(...spec.questions.map(recapItem));
   byId("done").hidden = false;
   byId("done").focus();
-  if (closePage) window.close();
 }
 
-async function finish(closePage) {
-  if (submitted || submitting || conflict) return;
+function problems() {
   const missing = spec.questions.filter(q => q.required && !hasAnswer(q.id));
-  if (missing.length) {
-    for (const q of missing) controls.get(q.id).classList.add("invalid");
-    byId("message").textContent = "还有 " + missing.length + " 道必答题待完成。";
-    controls.get(missing[0].id).querySelector("input, textarea").focus();
+  const unexplained = spec.questions.filter(q => choseOther(q.id) && !hasNote(q.id));
+  const parts = [];
+  if (missing.length) parts.push("还有 " + missing.length + " 道必答题待完成");
+  if (unexplained.length) {
+    const numbers = unexplained.map(q => spec.questions.indexOf(q) + 1).join("、");
+    parts.push("第 " + numbers + " 题选了「其他」，请写明想法");
+  }
+  return {flagged: spec.questions.filter(q => missing.includes(q) || unexplained.includes(q)), unexplained, parts};
+}
+
+async function finish() {
+  if (submitted || submitting || conflict) return;
+  const {flagged, unexplained, parts} = problems();
+  if (flagged.length) {
+    flagged.forEach(q => groups.get(q.id).classList.add("invalid"));
+    byId("message").textContent = parts.join("；") + "。";
+    const first = flagged[0];
+    const target = unexplained.includes(first) ? noteBoxes.get(first.id).area : groups.get(first.id).querySelector("input, textarea");
+    target.focus();
     return;
   }
   submitting = true;
@@ -251,8 +472,8 @@ async function finish(closePage) {
   if (conflict) { submitting = false; return; }
   byId("save").textContent = "正在交卷…";
   try {
-    await request("submit", {revision, answers});
-    done(closePage);
+    await request("submit", payload());
+    done();
   } catch (error) {
     writeFailure(error);
     if (!conflict) {
@@ -266,25 +487,43 @@ async function finish(closePage) {
   }
 }
 
+function leave() {
+  // Closing the page hands in the paper; the service waits briefly in case this is a reload.
+  if (!spec || submitted || submitting || conflict) return;
+  clearTimeout(timer);
+  request("leave", payload(), true).catch(() => {});
+}
+
+function resume() {
+  // Restored from the back/forward cache: tell the service the page is open again.
+  if (!spec || submitted) return;
+  if (presence && presence.readyState === EventSource.CLOSED) presence = null;
+  watchPresence();
+  request("state").catch(() => {
+    lock(true);
+    byId("message").textContent = "答题服务已结束，试卷可能已在你离开时交卷。";
+  });
+}
+
 async function load() {
   try {
     const state = await request("state");
     spec = state.spec;
     revision = state.revision;
     answers = Object.assign(Object.create(null), state.answers);
+    notes = Object.assign(Object.create(null), state.notes);
     savedVersion = editVersion = 0;
     document.title = byId("title").textContent = spec.title;
-    byId("context").textContent = spec.context || "";
-    byId("context").hidden = !spec.context;
-    const weight = spec.questions.reduce((n, q) => n + q.weight, 0);
-    byId("summary").textContent = "共 " + spec.questions.length + " 题　·　总权重 " + weight + " 分";
+    byId("summary").textContent = "共 " + spec.questions.length + " 题 · 满分 " + total() + " 分";
+    showIntro();
     spec.questions.forEach(showQuestion);
     progress();
     byId("save").textContent = revision > 0 ? "草稿已载入" : "草稿自动保存";
     byId("message").textContent = "";
     byId("retry").hidden = true;
     form.hidden = false;
-    if (state.submitted) done(false);
+    if (state.submitted) done();
+    else watchPresence();
   } catch (error) {
     byId("title").textContent = "试卷暂时无法打开";
     byId("message").textContent = "请检查网络，并确认答题链接仍可用。 " + error.message;
@@ -292,17 +531,13 @@ async function load() {
   }
 }
 
-form.addEventListener("submit", event => { event.preventDefault(); finish(false); });
-byId("close").addEventListener("click", () => finish(true));
+form.addEventListener("submit", event => { event.preventDefault(); finish(); });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && spec) saveDraft();
+  reportVisibility();
 });
-window.addEventListener("beforeunload", event => {
-  if (!submitted && (submitting || editVersion !== savedVersion)) {
-    event.preventDefault();
-    event.returnValue = "";
-  }
-});
+window.addEventListener("pagehide", leave);
+window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
 load();
 </script>
 </body>
