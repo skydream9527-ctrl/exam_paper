@@ -1,0 +1,14 @@
+# exam-paper runtime files: lock, draft answers and the remote link credential
+.serve.lock
+.remote-token
+draft.json
+
+# Output of the README demo
+/demo-paper/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
