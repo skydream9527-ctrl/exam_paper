@@ -123,6 +123,8 @@ class PaperRoundTrip(unittest.TestCase):
                                            capture_output=True, timeout=5).returncode, 0)
         proc = self.launch("--close-grace", "1")
         self.assertEqual(self.post("leave", 0, {"cutover": "parallel"}), (200, {"revision": 1}))
+        # The closing page's last draft can arrive after leave; it must not keep the paper open.
+        self.assertEqual(self.post("draft", 0, {"cutover": "parallel"})[0], 409)
         output, errors = proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, 0, errors)
         closed = json.loads(output)

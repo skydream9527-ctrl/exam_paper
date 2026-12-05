@@ -82,7 +82,7 @@ class PaperServer(ThreadingHTTPServer):
         self.revision, self.answers, self.notes = revision, answers, notes
 
     def touch(self):
-        """Any request from the page means it is open again, so cancel a pending close."""
+        """The page was read again, so cancel a pending close."""
         with self.edit_lock:
             self.cancel_close()
 
@@ -139,7 +139,6 @@ class PaperHandler(BaseHTTPRequestHandler):
         if self.headers.get("Host", "").lower() in self.server.hosts:
             for prefix in self.server.prefixes:
                 if self.path.startswith(prefix):
-                    self.server.touch()
                     return self.path[len(prefix):]
         self.respond(404, {"error": "无效的试卷地址。"})
         return None
@@ -148,6 +147,9 @@ class PaperHandler(BaseHTTPRequestHandler):
         route = self.route()
         if route is None:
             return
+        # Opening, reloading or restoring the page reads it again, so it is not closed.
+        # A late draft from the closing page is a POST and must not cancel the countdown.
+        self.server.touch()
         if route == "":
             self.respond(200, self.server.page, "text/html; charset=utf-8")
         elif route == "state":
