@@ -31,14 +31,14 @@
 | --- | --- |
 | 出卷 | `spec.json` 保存本轮题目定义，`paper.md` 是可阅读、可分享的卷面。 |
 | 填写或离开 | 页面显示已答题数与保存状态。`draft.json` 只存草稿，同一轮可恢复。两个标签页编辑同一卷时，过期版本会提示重新载入。 |
-| 交卷成功 | 服务校验必答项和选项，生成一次 `answers.json` 并结束等待。同一目录再次运行可重读这份回执。 |
+| 交卷成功 | 服务校验必答项和选项，生成一次 `answers.json` 并结束等待。试卷目录同时生成 `handoff.md`，可交给另一个聊天。 |
 | 接着工作 | 回执含题号、题干、影响、权重、选项含义或简答原文。Agent 据此更新实施或验收计划，发现冲突时只追问相关事项。 |
 
-第一版在同一台机器上通过本地 HTTP 服务连接浏览器和 Agent。无需账号、数据库或第三方服务。回传依赖 Agent 启动并等待命令；跨会话可从磁盘重新读取结果。
+本机模式通过回环地址连接浏览器和 Agent。远程模式使用宿主提供的 HTTPS 端口转发，用户可从手机等设备打开答题链接。草稿和回执保存在 Agent 运行命令时使用的试卷目录。
 
 ## 体验一份试卷
 
-需要 Python 3.9 或更高版本和浏览器。用终端在本仓库根目录执行以下命令，选择一个尚未使用的输出目录。
+需要 Python 3.9 或更高版本和浏览器。在本仓库根目录执行以下命令，选择一个尚未使用的输出目录。Windows 上可将 `python3` 换为 `py -3`。
 
 ```sh
 python3 skills/exam-paper/scripts/paper.py create skills/exam-paper/references/example.json --out ./demo-paper
@@ -47,7 +47,27 @@ python3 skills/exam-paper/scripts/paper.py serve ./demo-paper
 
 打开终端显示的本机地址。试卷目录中的 `paper.md` 可直接用 Markdown 阅读器打开；浏览器页面负责勾选、输入、保存与交卷。「提交试卷」和「完成并关闭」都会先确认提交成功。直接关闭浏览器标签页会保留已保存的草稿，重新打开可继续。浏览器可能要求手动关闭普通标签页。
 
-终端在交卷后输出回执，目录中的 `answers.json` 可供后续会话读取。等待进程中断时，可对同一目录重新运行 `serve`。协作双方需要能访问同一台机器的本地答题服务；在远程或纯聊天环境可以分享 Markdown，由用户按题号回复。
+终端在交卷后输出回执。等待进程中断时，可对同一目录重新运行 `serve`。没有可用答题链接时，可以分享 Markdown，由用户按题号在聊天里明确交卷。
+
+## 云端 Agent 发卷到手机
+
+先在云端环境配置一个答题人可访问的 HTTPS 入口，将请求转发到运行 Agent 的环境。例如让 `https://papers.example.com/agent` 转发到 `127.0.0.1:8765`。用相同的监听端口和 HTTPS 入口启动等待。
+
+```sh
+python3 skills/exam-paper/scripts/paper.py serve ./demo-paper --port 8765 --public-url https://papers.example.com/agent
+```
+
+HTTPS 入口可以使用宿主的端口转发或已有反向代理。转发应保留公开的 `Host`，或将其设为 `127.0.0.1:8765`。有路径前缀的入口可以保留或移除前缀，浏览器发送的 `Origin` 应原样转发。默认监听回环地址。若平台转发器需要从容器外连入，可在隔离环境内加 `--bind 0.0.0.0`，由 HTTPS 入口负责对外访问。
+
+Agent 将终端输出的完整 HTTPS 链接私发给答题人。手机可以直接打开，填写时顶部会显示进度与草稿保存状态。持有完整链接即可填写和交卷。Agent 进程中断时，可用同一试卷目录和 HTTPS 入口恢复草稿，原链接可继续使用。交卷后，等待命令结束并回传决定。
+
+## 换一个聊天继续
+
+把 `handoff.md` 的路径发给可以读取同一工作区的新聊天。如果两个聊天使用不同工作区，可附上文件。交接材料包含原任务目标、已确认的决定和仍待确认的事项。组卷时可通过 JSON 的 `task` 字段记录原任务。已有试卷可以再次运行 `serve`，从已保存的回执补生成交接材料。
+
+## 运行验收测试
+
+在 macOS 上用 `python3 -B -m unittest discover -s tests -v`。Windows 可用 `py -3 -B -m unittest discover -s tests -v`。GitHub Actions 配置了 macOS 和 Windows 的测试。
 
 ## 让 Agent 使用
 

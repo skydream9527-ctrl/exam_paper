@@ -3,12 +3,14 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "exam-paper"
@@ -24,8 +26,8 @@ class PaperRoundTrip(unittest.TestCase):
         subprocess.run(self.create, check=True, capture_output=True)
         self.serve = [*CLI, "serve", str(self.directory)]
 
-    def launch(self):
-        proc = subprocess.Popen(self.serve, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    def launch(self, *options, expected_url="http://127.0.0.1:"):
+        proc = subprocess.Popen([*self.serve, *options], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.addCleanup(self.close, proc)
         # Limit the full test even if the waiter never advertises its URL.
@@ -33,7 +35,7 @@ class PaperRoundTrip(unittest.TestCase):
         deadline.start()
         self.addCleanup(deadline.cancel)
         self.url = proc.stderr.readline().strip()
-        self.assertTrue(self.url.startswith("http://127.0.0.1:"), self.url)
+        self.assertTrue(self.url.startswith(expected_url), self.url)
         return proc
 
     @staticmethod
@@ -42,15 +44,19 @@ class PaperRoundTrip(unittest.TestCase):
             proc.terminate()
         proc.communicate(timeout=5)
 
-    def post(self, route, revision, answers):
-        data = json.dumps({"revision": revision, "answers": answers}).encode()
-        req = Request(self.url + route, data=data, headers={"Content-Type": "application/json"})
+    @staticmethod
+    def request(url, headers=None, body=None):
+        req = Request(url, data=body, headers=headers or {})
         try:
             response = urlopen(req, timeout=5)
         except HTTPError as exc:
             response = exc
         with response:
             return response.status, json.load(response)
+
+    def post(self, route, revision, answers):
+        data = json.dumps({"revision": revision, "answers": answers}).encode()
+        return self.request(self.url + route, {"Content-Type": "application/json"}, data)
 
     def test_draft_restart_and_delivery(self):
         proc = self.launch()
@@ -82,7 +88,56 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(receipt["decisions"][0]["answer"], "public")
         self.assertEqual(len(receipt["decisions"][1]["answer_labels"]), 2)
         self.assertIsNone(receipt["decisions"][2]["answer"])
-        self.assertEqual(subprocess.check_output(self.serve, text=True, timeout=5), output)
+        handoff_path = self.directory / "handoff.md"
+        handoff = handoff_path.read_text(encoding="utf-8")
+        self.assertIn("开发门店预约系统的首版", handoff)
+        self.assertIn("向所有顾客开放，用手机号验证身份", handoff)
+        self.assertIn("## 待确认的事项\n\n- Q3", handoff)
+        self.assertIn("[查看交接材料](handoff.md)", (self.directory / "paper.md").read_text(encoding="utf-8"))
+        handoff_path.unlink()
+        reread = subprocess.run(self.serve, check=True, capture_output=True, encoding="utf-8", timeout=5)
+        self.assertEqual(reread.stdout, output)
+        self.assertEqual(handoff_path.read_text(encoding="utf-8"), handoff)
+
+    def test_forwarded_origin_and_link_survive_restart(self):
+        # Simulate an HTTPS forwarder using the headers seen by the backend.
+        origin = "https://forms.example.test"
+        endpoint = origin + "/agent"
+        with socket.socket() as available:
+            available.bind(("127.0.0.1", 0))
+            port = available.getsockname()[1]
+        options = ["--port", str(port), "--public-url", endpoint]
+        proc = self.launch(*options, expected_url=endpoint + "/")
+        public_link = self.url
+        upstream = f"http://127.0.0.1:{port}"
+        forwarded = upstream + urlsplit(public_link).path
+        trimmed = upstream + urlsplit(public_link).path.removeprefix("/agent")
+        headers = {"Host": "forms.example.test", "Origin": origin, "Content-Type": "application/json"}
+        status, state = self.request(forwarded + "state", headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn("task", state["spec"])
+        self.assertEqual(self.request(trimmed + "state", headers)[0], 200)
+        self.assertEqual(self.request(forwarded + "state", {**headers, "Host": "other.example.test"})[0], 404)
+        self.assertEqual(self.request(upstream + "/agent/state", headers)[0], 404)
+        draft = {"revision": 0, "answers": {"Q1": "public"}}
+        draft_body = json.dumps(draft).encode()
+        wrong_origin = {**headers, "Origin": "https://other.example.test"}
+        self.assertEqual(self.request(forwarded + "draft", wrong_origin, draft_body)[0], 403)
+        self.assertEqual(self.request(forwarded + "draft", headers, draft_body), (200, {"revision": 1}))
+        proc.terminate()
+        proc.wait(timeout=5)
+
+        resumed = self.launch(*options, expected_url=endpoint + "/")
+        self.assertEqual(self.url, public_link)
+        self.assertEqual(self.request(forwarded + "state", headers)[1]["answers"], draft["answers"])
+        answers = {"Q1": "public", "Q2": ["created"], "Q3": "用户在手机交卷。\nAgent 继续开发。"}
+        submission = json.dumps({"revision": 1, "answers": answers}).encode()
+        self.assertEqual(self.request(trimmed + "submit", headers, submission)[0], 200)
+        output, errors = resumed.communicate(timeout=5)
+        self.assertEqual(resumed.returncode, 0, errors)
+        self.assertEqual(json.loads(output)["decisions"][2]["answer"], answers["Q3"])
+        handoff = (self.directory / "handoff.md").read_text(encoding="utf-8")
+        self.assertIn("> 用户在手机交卷。\n> Agent 继续开发。", handoff)
 
 
 if __name__ == "__main__":

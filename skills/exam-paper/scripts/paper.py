@@ -12,8 +12,9 @@ import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from model import load_spec, receipt, render_markdown, validate_answers
+from model import load_spec, receipt, render_handoff, render_markdown, validate_answers
 
 
 def write_atomic(path, content):
@@ -37,13 +38,14 @@ def json_text(value):
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
-def set_paper_link(directory, label, target):
+def set_paper_links(directory, *links):
     path = directory / "paper.md"
     content = path.read_bytes().decode("utf-8")
     start = "<!-- exam-paper:session:start -->"
     end = "<!-- exam-paper:session:end -->"
     newline = "\r\n" if "\r\n" in content else "\n"
-    block = newline.join((start, f"[{label}]({target})", end))
+    links_markdown = " · ".join(f"[{label}]({target})" for label, target in links)
+    block = newline.join((start, links_markdown, end))
     pattern = rf"(?ms)^{re.escape(start)}\r?\n.*?^{re.escape(end)}(?=\r?$)"
     updated, replaced = re.subn(pattern, lambda _: block, content, count=1)
     if not replaced:
@@ -85,11 +87,12 @@ def serving_lock(directory):
 
 
 class PaperServer(ThreadingHTTPServer):
-    def __init__(self, directory, spec):
+    def __init__(self, directory, spec, bind, port, endpoint):
         self.directory = directory
         self.spec = spec
+        self.form_spec = {key: spec[key] for key in ("title", "context", "questions")}
         self.page = (Path(__file__).resolve().parents[1] / "assets/paper.html").read_bytes()
-        self.prefix = "/" + secrets.token_urlsafe(24) + "/"
+        self.prefix = "/" + session_token(directory, endpoint is not None) + "/"
         self.edit_lock = threading.Lock()
         self.submitted = False
         self.answers = {}
@@ -101,8 +104,22 @@ class PaperServer(ThreadingHTTPServer):
                 raise ValueError("草稿格式错误，无法恢复。")
             validate_answers(spec, saved.get("answers"), final=False)
             self.answers, self.revision = saved["answers"], saved["revision"]
-        super().__init__(("127.0.0.1", 0), PaperHandler)
-        self.host = "127.0.0.1:" + str(self.server_port)
+        super().__init__((bind, port), PaperHandler)
+        local_host = f"127.0.0.1:{self.server_port}"
+        local_origin = f"http://{local_host}"
+        self.hosts = {local_host}
+        self.origins = {local_origin}
+        self.prefixes = [self.prefix]
+        self.url = local_origin + self.prefix
+        if endpoint is not None:
+            public_origin = f"https://{endpoint.netloc}"
+            public_prefix = endpoint.path.rstrip("/") + self.prefix
+            self.hosts.add(endpoint.netloc)
+            self.origins.add(public_origin)
+            # Forwarders may keep or strip their published path prefix.
+            if public_prefix != self.prefix:
+                self.prefixes.insert(0, public_prefix)
+            self.url = public_origin + public_prefix
 
     def record(self, data, final):
         if not isinstance(data, dict) or type(data.get("revision")) is not int:
@@ -145,10 +162,12 @@ class PaperHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def route(self):
-        if self.headers.get("Host") != self.server.host or not self.path.startswith(self.server.prefix):
-            self.respond(404, {"error": "无效的试卷地址。"})
-            return None
-        return self.path[len(self.server.prefix):]
+        if self.headers.get("Host", "").lower() in self.server.hosts:
+            for prefix in self.server.prefixes:
+                if self.path.startswith(prefix):
+                    return self.path[len(prefix):]
+        self.respond(404, {"error": "无效的试卷地址。"})
+        return None
 
     def do_GET(self):
         route = self.route()
@@ -158,8 +177,12 @@ class PaperHandler(BaseHTTPRequestHandler):
             self.respond(200, self.server.page, "text/html; charset=utf-8")
         elif route == "state":
             with self.server.edit_lock:
-                state = {key: getattr(self.server, key) for key in
-                         ("spec", "answers", "revision", "submitted")}
+                state = {
+                    "spec": self.server.form_spec,
+                    "answers": self.server.answers,
+                    "revision": self.server.revision,
+                    "submitted": self.server.submitted,
+                }
             self.respond(200, state)
         else:
             self.respond(404, {"error": "找不到该资源。"})
@@ -172,7 +195,7 @@ class PaperHandler(BaseHTTPRequestHandler):
             self.respond(404, {"error": "找不到该操作。"})
             return
         origin = self.headers.get("Origin")
-        if origin is not None and origin != "http://" + self.server.host:
+        if origin is not None and origin not in self.server.origins:
             self.respond(403, {"error": "请从本机试卷页面提交。"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -199,21 +222,64 @@ class PaperHandler(BaseHTTPRequestHandler):
                 self.server.shutdown()
 
 
-def serve(directory):
+def https_endpoint(value):
+    try:
+        endpoint = urlsplit(value)
+        if not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", endpoint.netloc):
+            raise ValueError
+        if endpoint.scheme != "https" or endpoint.port == 0 or re.search(r"[\s?#]", value):
+            raise ValueError
+        if re.search(r"[^A-Za-z0-9._~/-]|//", endpoint.path) or any(
+            part in {".", ".."} for part in endpoint.path.split("/")
+        ):
+            raise ValueError
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("请提供 HTTPS 入口，可带路径前缀，例如 https://papers.example.com/agent。") from exc
+    host = endpoint.netloc.lower()
+    if endpoint.port == 443:
+        host = host.rsplit(":", 1)[0]
+    elif endpoint.port is not None:
+        host = f'{host.rsplit(":", 1)[0]}:{endpoint.port}'
+    return urlsplit(f"https://{host}{endpoint.path}")
+
+
+def session_token(directory, persistent):
+    token = secrets.token_urlsafe(24)
+    if not persistent:
+        return token
+    path = directory / ".remote-token"
+    if path.exists():
+        saved = path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", saved):
+            raise ValueError("远程答题链接标识无法恢复。")
+        return saved
+    write_atomic(path, token + "\n")
+    return token
+
+
+def serve(directory, bind, port, endpoint):
     spec = load_spec(directory / "spec.json")
     result = directory / "answers.json"
     with serving_lock(directory):
         if not result.exists():
-            with PaperServer(directory, spec) as server:
-                url = "http://" + server.host + server.prefix
-                set_paper_link(directory, "打开本轮答题页", url)
-                print(url, file=sys.stderr, flush=True)
+            with PaperServer(directory, spec, bind, port, endpoint) as server:
+                set_paper_links(directory, ("打开本轮答题页", server.url))
+                print(server.url, file=sys.stderr, flush=True)
                 server.serve_forever(poll_interval=0.1)
+        submitted = json.loads(result.read_text(encoding="utf-8"))
+        handoff = directory / "handoff.md"
+        links = [("查看交卷回执", "answers.json")]
         try:
-            set_paper_link(directory, "查看交卷回执", "answers.json")
+            write_atomic(handoff, render_handoff(spec, submitted))
+            links.append(("查看交接材料", "handoff.md"))
+            print(f"交接材料：{handoff.resolve()}", file=sys.stderr)
+        except (OSError, UnicodeError) as exc:
+            print(f"已交卷，无法写入交接材料：{exc}", file=sys.stderr)
+        try:
+            set_paper_links(directory, *links)
         except (OSError, UnicodeError) as exc:
             print(f"已交卷，无法更新 Markdown 回执链接：{exc}", file=sys.stderr)
-        print(json_text(json.loads(result.read_text(encoding="utf-8"))), end="")
+        print(json_text(submitted), end="")
 
 
 def main():
@@ -222,14 +288,23 @@ def main():
     new = commands.add_parser("create", help="生成 Markdown 试卷")
     new.add_argument("spec", type=Path)
     new.add_argument("--out", type=Path, required=True)
-    wait = commands.add_parser("serve", help="展示本地试卷并等待提交")
+    wait = commands.add_parser("serve", help="展示试卷并等待提交")
     wait.add_argument("directory", type=Path)
+    wait.add_argument("--public-url", type=https_endpoint, help="转发到本服务的 HTTPS 入口")
+    wait.add_argument("--port", type=int, default=0, help="监听端口，默认自动分配")
+    wait.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
+                      help="监听地址，默认仅本机")
     args = parser.parse_args()
+    if args.command == "serve":
+        if not 0 <= args.port <= 65535:
+            wait.error("--port 须介于 0 和 65535")
+        if args.bind != "127.0.0.1" and args.public_url is None:
+            wait.error("监听非本机地址时须提供 --public-url")
     try:
         if args.command == "create":
             create(args.spec, args.out)
         else:
-            serve(args.directory)
+            serve(args.directory, args.bind, args.port, args.public_url)
     except KeyboardInterrupt:
         print("已停止等待，可再次运行 serve 恢复。", file=sys.stderr)
         return 130
@@ -240,4 +315,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

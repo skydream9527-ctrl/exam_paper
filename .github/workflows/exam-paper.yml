@@ -1,0 +1,23 @@
+name: Exam Paper
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  round-trip:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -B -m unittest discover -s tests -v

@@ -13,8 +13,8 @@
     body { margin: 0; background: #eeefe9; color: var(--ink); font: 16px/1.65 system-ui, -apple-system, "PingFang SC", sans-serif; }
     main { width: min(840px, 100%); margin: 38px auto 64px; padding: clamp(22px, 6vw, 64px); background: #fffef9; border: 1px solid var(--line); box-shadow: 0 8px 30px #1a2f2310; }
     header { border-top: 4px solid var(--ink); padding: 16px 0 22px; border-bottom: 3px double var(--ink); }
-    .meta, .foot-line, .actions, .qcap { display: flex; align-items: center; flex-wrap: wrap; gap: .5em 1em; }
-    .meta, .foot-line { justify-content: space-between; }
+    .meta, .paper-status, .actions, .qcap { display: flex; align-items: center; flex-wrap: wrap; gap: .5em 1em; }
+    .meta, .paper-status { justify-content: space-between; }
     .meta { color: var(--muted); font-size: .83rem; letter-spacing: .04em; }
     .meta strong { color: var(--green); letter-spacing: .12em; }
     h1 { margin: 1rem 0 .6rem; font: 700 clamp(1.8rem, 5vw, 2.8rem)/1.25 var(--serif); overflow-wrap: anywhere; }
@@ -29,7 +29,7 @@
     .weight { margin-left: auto; font-variant-numeric: tabular-nums; }
     .prompt { display: block; font: 600 1.2rem/1.55 var(--serif); margin: .5rem 0 .25rem; }
     .impact { color: var(--muted); font-size: .92rem; padding-bottom: .5em; margin: 0; }
-    .choice { display: flex; align-items: baseline; gap: .75em; cursor: pointer; background: white; border: 1px solid var(--line); border-radius: 5px; padding: .65em .8em; margin-top: .4em; }
+    .choice { display: flex; align-items: baseline; gap: .75em; cursor: pointer; background: white; border: 1px solid var(--line); border-radius: 5px; padding: .65em .8em; margin-top: .4em; min-height: 44px; }
     .choice:hover, .choice:focus-within { border-color: #77967e; }
     .choice:has(input:checked) { border-color: var(--green); background: var(--pale); }
     .choice input { flex-shrink: 0; width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--green); align-self: start; margin-top: .27rem; }
@@ -37,19 +37,23 @@
     :focus-visible { outline: 3px solid #4877a1; outline-offset: 2px; }
     .invalid { border-left: 3px solid #9b352a; padding-left: .8em; }
     footer { padding-top: 1rem; }
-    .foot-line { font-size: .9rem; color: var(--muted); }
+    .paper-status { padding: .6rem 0; font-size: .9rem; color: var(--muted); border-bottom: 1px solid var(--line); background: #fffef9; }
     #message { margin: .6rem 0; color: #873a28; white-space: pre-wrap; overflow-wrap: anywhere; }
     .foot-note { font-size: .88rem; color: var(--muted); }
     .actions { margin-top: 1rem; gap: .7em; }
-    button { cursor: pointer; font-family: inherit; font-size: .96rem; color: var(--ink); background: #fffef9; border: 1px solid #9daaa0; border-radius: 5px; padding: .7rem 1rem; }
+    button { cursor: pointer; font-family: inherit; font-size: .96rem; color: var(--ink); background: #fffef9; border: 1px solid #9daaa0; border-radius: 5px; padding: .7rem 1rem; min-height: 44px; }
     button:hover { background: var(--pale); }
     button[type=submit] { background: var(--green); border-color: var(--green); color: white; font-weight: 650; }
     button:disabled { opacity: .6; cursor: default; }
     #done { margin-top: 1.4rem; padding: 1rem; border-left: 3px solid var(--green); background: var(--pale); }
     #done h2 { font: 700 1.4rem var(--serif); margin: 0; }
     [hidden] { display: none !important; }
-    @media(max-width: 640px) { main { margin: 0; min-height: 100vh; border-width: 0; box-shadow: none; } }
-    @media print { body, main { background: white; } main { padding: 0; margin: 0; border: 0; box-shadow: none; } .actions, #message, #save, #retry { display: none; } fieldset { break-inside: avoid; } }
+    @media(max-width: 640px) {
+      main { margin: 0; min-height: 100vh; border-width: 0; box-shadow: none; }
+      .paper-status { position: sticky; top: 0; z-index: 1; }
+      .choice input, textarea { scroll-margin-top: 4rem; }
+    }
+    @media print { body, main { background: white; } main { padding: 0; margin: 0; border: 0; box-shadow: none; } .actions, .paper-status, #message, #retry { display: none; } fieldset { break-inside: avoid; } }
   </style>
 </head>
 <body>
@@ -60,9 +64,9 @@
     </header>
     <noscript>请启用 JavaScript 以填写试卷，或阅读试卷目录中的 paper.md。</noscript>
     <form id="form" hidden novalidate>
+      <div class="paper-status"><span id="progress"></span><span id="save" role="status"></span></div>
       <div id="questions"></div>
       <footer>
-        <div class="foot-line"><span id="progress"></span><span id="save" role="status"></span></div>
         <p class="foot-note" id="help">直接关闭页面会保留已保存的草稿。下方两个按钮均会提交答案。</p>
         <div class="actions" id="controls">
           <button type="submit">提交试卷</button><button id="close" type="button">完成并关闭</button>
@@ -118,7 +122,7 @@ function writeFailure(error) {
     lock(true);
     retryButton("重新载入试卷", () => location.reload());
   } else {
-    byId("message").textContent = "未能确认保存结果。请保留此页并检查本地服务。 " + error.message;
+    byId("message").textContent = "未能确认草稿已保存。请保留此页，检查网络后重试。 " + error.message;
     byId("save").textContent = "保存未确认";
     retryButton("重试保存", () => { if (!submitting) saveDraft(); });
   }
@@ -244,7 +248,7 @@ async function finish(closePage) {
   } catch (error) {
     writeFailure(error);
     if (!conflict) {
-      byId("message").textContent = "未能确认交卷结果，请保留此页并检查本地服务。 " + error.message;
+      byId("message").textContent = "未能确认交卷结果。请保留此页，检查网络后再次提交。 " + error.message;
       byId("save").textContent = "交卷未确认";
       byId("retry").hidden = true;
       lock(false);
@@ -275,7 +279,7 @@ async function load() {
     if (state.submitted) done(false);
   } catch (error) {
     byId("title").textContent = "试卷暂时无法打开";
-    byId("message").textContent = "请确认本地服务正在运行，并使用终端显示的地址。 " + error.message;
+    byId("message").textContent = "请检查网络，并确认答题链接仍可用。 " + error.message;
     retryButton("重新载入", () => location.reload());
   }
 }

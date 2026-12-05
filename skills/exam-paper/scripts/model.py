@@ -38,6 +38,8 @@ def load_spec(path: Path) -> dict:
         raise ValueError("试卷须为 JSON 对象")
     for key in ("title", "context"):
         nonempty(spec.get(key), key)
+    if "task" in spec:
+        nonempty(spec["task"], "task")
     for q in records(spec.get("questions"), "questions"):
         qid = q["id"]
         for key in ("prompt", "impact"):
@@ -126,3 +128,35 @@ def receipt(spec, answers) -> dict:
             row["answer_labels"] = [labels[k] for k in value] if isinstance(value, list) else [labels[value]]
         decisions.append(row)
     return {"status": "submitted", "title": spec["title"], "context": spec["context"], "decisions": decisions}
+
+
+def render_handoff(spec, result) -> str:
+    lines = [
+        f'# 交接 · {md(result["title"])}',
+        "",
+        "## 原任务",
+        "",
+        *(md(line) for line in spec.get("task", result["context"]).splitlines()),
+        "",
+    ]
+    if "task" in spec and spec["task"] != result["context"]:
+        lines.extend(["## 本轮背景", "", md(result["context"]), ""])
+    confirmed = [row for row in result["decisions"] if row["answer"] is not None]
+    pending = [row for row in result["decisions"] if row["answer"] is None]
+    lines.extend(["## 已确认的决定", ""])
+    if not confirmed:
+        lines.extend(["本轮没有已确认的决定。", ""])
+    for row in confirmed:
+        lines.extend([f'### {row["id"]} · {md(row["prompt"])}', "", md(row["impact"]), ""])
+        if row["type"] == "text":
+            lines.extend("> " + md(line) for line in row["answer"].splitlines())
+        else:
+            lines.extend("- " + md(label) for label in row["answer_labels"])
+        lines.append("")
+    lines.extend(["## 待确认的事项", ""])
+    if pending:
+        lines.extend(f'- {row["id"]} · {md(row["prompt"])}' for row in pending)
+    else:
+        lines.append("本轮题目均已作答。")
+    lines.extend(["", "[本轮卷面](paper.md) · [完整回执](answers.json)", ""])
+    return "\n".join(lines)
