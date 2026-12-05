@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="data:,">
+  <title>项目决策确认卷</title>
+  <style>
+    :root { --ink: #192e29; --muted: #586860; --green: #245840; --pale: #f0f5ef; --line: #d4dbd1; --serif: Georgia, "Songti SC", SimSun, serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #eeefe9; color: var(--ink); font: 16px/1.65 system-ui, -apple-system, "PingFang SC", sans-serif; }
+    main { width: min(840px, 100%); margin: 38px auto 64px; padding: clamp(22px, 6vw, 64px); background: #fffef9; border: 1px solid var(--line); box-shadow: 0 8px 30px #1a2f2310; }
+    header { border-top: 4px solid var(--ink); padding: 16px 0 22px; border-bottom: 3px double var(--ink); }
+    .meta, .foot-line, .actions, .qcap { display: flex; align-items: center; flex-wrap: wrap; gap: .5em 1em; }
+    .meta, .foot-line { justify-content: space-between; }
+    .meta { color: var(--muted); font-size: .83rem; letter-spacing: .04em; }
+    .meta strong { color: var(--green); letter-spacing: .12em; }
+    h1 { margin: 1rem 0 .6rem; font: 700 clamp(1.8rem, 5vw, 2.8rem)/1.25 var(--serif); overflow-wrap: anywhere; }
+    p { margin: .5em 0; }
+    #context, .prompt, .impact, .choice span { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #context { color: var(--muted); }
+    fieldset { min-width: 0; border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 24px 0; }
+    legend { float: left; width: 100%; padding: 0; }
+    legend + * { clear: both; }
+    .qcap { color: var(--muted); font-size: .85rem; }
+    .number { overflow-wrap: anywhere; font: 700 1.25rem var(--serif); color: var(--green); }
+    .weight { margin-left: auto; font-variant-numeric: tabular-nums; }
+    .prompt { display: block; font: 600 1.2rem/1.55 var(--serif); margin: .5rem 0 .25rem; }
+    .impact { color: var(--muted); font-size: .92rem; padding-bottom: .5em; margin: 0; }
+    .choice { display: flex; align-items: baseline; gap: .75em; cursor: pointer; background: white; border: 1px solid var(--line); border-radius: 5px; padding: .65em .8em; margin-top: .4em; }
+    .choice:hover, .choice:focus-within { border-color: #77967e; }
+    .choice:has(input:checked) { border-color: var(--green); background: var(--pale); }
+    .choice input { flex-shrink: 0; width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--green); align-self: start; margin-top: .27rem; }
+    textarea { width: 100%; min-height: 6.5rem; display: block; resize: vertical; border: 1px solid #a3afa2; background: white; color: inherit; font: inherit; border-radius: 5px; padding: .65rem .8rem; }
+    :focus-visible { outline: 3px solid #4877a1; outline-offset: 2px; }
+    .invalid { border-left: 3px solid #9b352a; padding-left: .8em; }
+    footer { padding-top: 1rem; }
+    .foot-line { font-size: .9rem; color: var(--muted); }
+    #message { margin: .6rem 0; color: #873a28; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .foot-note { font-size: .88rem; color: var(--muted); }
+    .actions { margin-top: 1rem; gap: .7em; }
+    button { cursor: pointer; font-family: inherit; font-size: .96rem; color: var(--ink); background: #fffef9; border: 1px solid #9daaa0; border-radius: 5px; padding: .7rem 1rem; }
+    button:hover { background: var(--pale); }
+    button[type=submit] { background: var(--green); border-color: var(--green); color: white; font-weight: 650; }
+    button:disabled { opacity: .6; cursor: default; }
+    #done { margin-top: 1.4rem; padding: 1rem; border-left: 3px solid var(--green); background: var(--pale); }
+    #done h2 { font: 700 1.4rem var(--serif); margin: 0; }
+    [hidden] { display: none !important; }
+    @media(max-width: 640px) { main { margin: 0; min-height: 100vh; border-width: 0; box-shadow: none; } }
+    @media print { body, main { background: white; } main { padding: 0; margin: 0; border: 0; box-shadow: none; } .actions, #message, #save, #retry { display: none; } fieldset { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="meta"><strong>项目决策确认卷</strong><span id="summary"></span></div>
+      <h1 id="title">正在读取试卷…</h1><p id="context" hidden></p>
+    </header>
+    <noscript>请启用 JavaScript 以填写试卷，或阅读试卷目录中的 paper.md。</noscript>
+    <form id="form" hidden novalidate>
+      <div id="questions"></div>
+      <footer>
+        <div class="foot-line"><span id="progress"></span><span id="save" role="status"></span></div>
+        <p class="foot-note" id="help">直接关闭页面会保留已保存的草稿。下方两个按钮均会提交答案。</p>
+        <div class="actions" id="controls">
+          <button type="submit">提交试卷</button><button id="close" type="button">完成并关闭</button>
+        </div>
+      </footer>
+    </form>
+    <p id="message" role="alert"></p>
+    <button id="retry" type="button" hidden></button>
+    <section id="done" role="status" tabindex="-1" hidden>
+      <h2>已交卷</h2><p>答案已保存，Agent 可以继续工作。你可以关闭此页。</p>
+    </section>
+  </main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const form = byId("form");
+const controls = new Map();
+let spec, revision, answers, savedVersion, editVersion;
+let write = null, timer = null, conflict = false, submitting = false, submitted = false;
+
+function element(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+
+async function request(path, payload) {
+  const response = await fetch(path, payload === undefined ? {cache: "no-store"} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error || "请求失败");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function retryButton(text, action) {
+  const retry = byId("retry");
+  retry.hidden = false;
+  retry.textContent = text;
+  retry.onclick = action;
+}
+
+function writeFailure(error) {
+  if (error.status === 409) {
+    conflict = true;
+    byId("message").textContent = "此试卷已在其他页面更新。请先复制需要保留的答案，再重新载入。";
+    byId("save").textContent = "版本有冲突";
+    lock(true);
+    retryButton("重新载入试卷", () => location.reload());
+  } else {
+    byId("message").textContent = "未能确认保存结果。请保留此页并检查本地服务。 " + error.message;
+    byId("save").textContent = "保存未确认";
+    retryButton("重试保存", () => { if (!submitting) saveDraft(); });
+  }
+}
+
+function hasAnswer(id) {
+  const value = answers[id];
+  return Array.isArray(value) ? value.length > 0 : typeof value === "string" && value.trim() !== "";
+}
+
+function progress() {
+  const count = spec.questions.filter(q => hasAnswer(q.id)).length;
+  byId("progress").textContent = "已答 " + count + " / " + spec.questions.length + " 题";
+}
+
+function edited(question, value) {
+  answers[question.id] = value;
+  if (!hasAnswer(question.id)) delete answers[question.id];
+  editVersion++;
+  controls.get(question.id).classList.remove("invalid");
+  progress();
+  byId("message").textContent = "";
+  byId("retry").hidden = true;
+  byId("save").textContent = "有待保存的修改";
+  clearTimeout(timer);
+  timer = setTimeout(saveDraft, 300);
+}
+
+function saveDraft() {
+  if (write || conflict || submitting || submitted || savedVersion === editVersion) return write;
+  const version = editVersion;
+  byId("save").textContent = "正在保存…";
+  // Serialize writes. Edits made during an in-flight save get their own revision.
+  write = request("draft", {revision, answers}).then(data => {
+    revision = data.revision;
+    savedVersion = version;
+    byId("retry").hidden = true;
+    byId("message").textContent = "";
+    byId("save").textContent = "草稿已保存";
+    if (editVersion !== version) timer = setTimeout(saveDraft, 0);
+  }).catch(writeFailure).finally(() => { write = null; });
+  return write;
+}
+
+function showQuestion(q, index) {
+  const group = element("fieldset");
+  controls.set(q.id, group);
+  const legend = element("legend");
+  const cap = element("span", undefined, "qcap");
+  cap.append(element("span", q.id, "number"),
+    element("span", {single:"单选题", multi:"多选题", text:"简答题"}[q.type]),
+    element("span", q.required ? "必答" : "选答"), element("span", "权重 " + q.weight + " 分", "weight"));
+  legend.append(cap, element("span", q.prompt, "prompt"));
+  const impact = element("p", "影响：" + q.impact, "impact");
+  impact.id = "impact-" + index;
+  group.setAttribute("aria-describedby", impact.id);
+  group.append(legend, impact);
+  if (q.type === "text") {
+    const area = element("textarea");
+    area.setAttribute("aria-label", q.prompt);
+    area.value = answers[q.id] || "";
+    area.addEventListener("input", () => edited(q, area.value));
+    group.append(area);
+  } else {
+    const inputs = [];
+    for (const option of q.options) {
+      const choice = element("label", undefined, "choice");
+      const input = element("input");
+      input.type = q.type === "single" ? "radio" : "checkbox";
+      input.name = "question-" + index;
+      input.value = option.id;
+      input.checked = q.type === "single" ? answers[q.id] === option.id : (answers[q.id] || []).includes(option.id);
+      inputs.push(input);
+      input.addEventListener("change", () => edited(q, q.type === "single" ? input.value : inputs.filter(i => i.checked).map(i => i.value)));
+      choice.append(input, element("span", option.label));
+      group.append(choice);
+    }
+    if (q.type === "single" && !q.required) {
+      const clear = element("button", "清除选择");
+      clear.type = "button";
+      clear.addEventListener("click", () => { inputs.forEach(i => { i.checked = false; }); edited(q, ""); });
+      group.append(clear);
+    }
+  }
+  byId("questions").append(group);
+}
+
+function lock(locked) {
+  controls.forEach(group => { group.disabled = locked; });
+  for (const button of byId("controls").querySelectorAll("button")) button.disabled = locked;
+}
+
+function done(closePage) {
+  submitted = true;
+  lock(true);
+  byId("controls").hidden = byId("retry").hidden = byId("help").hidden = true;
+  byId("message").textContent = "";
+  byId("save").textContent = "已提交";
+  byId("done").hidden = false;
+  byId("done").focus();
+  if (closePage) window.close();
+}
+
+async function finish(closePage) {
+  if (submitted || submitting || conflict) return;
+  const missing = spec.questions.filter(q => q.required && !hasAnswer(q.id));
+  if (missing.length) {
+    for (const q of missing) controls.get(q.id).classList.add("invalid");
+    byId("message").textContent = "还有 " + missing.length + " 道必答题待完成。";
+    controls.get(missing[0].id).querySelector("input, textarea").focus();
+    return;
+  }
+  submitting = true;
+  clearTimeout(timer);
+  lock(true);
+  // A draft request may already own the current revision.
+  if (write) await write;
+  if (conflict) { submitting = false; return; }
+  byId("save").textContent = "正在交卷…";
+  try {
+    await request("submit", {revision, answers});
+    done(closePage);
+  } catch (error) {
+    writeFailure(error);
+    if (!conflict) {
+      byId("message").textContent = "未能确认交卷结果，请保留此页并检查本地服务。 " + error.message;
+      byId("save").textContent = "交卷未确认";
+      byId("retry").hidden = true;
+      lock(false);
+    }
+  } finally {
+    submitting = false;
+  }
+}
+
+async function load() {
+  try {
+    const state = await request("state");
+    spec = state.spec;
+    revision = state.revision;
+    answers = Object.assign(Object.create(null), state.answers);
+    savedVersion = editVersion = 0;
+    document.title = byId("title").textContent = spec.title;
+    byId("context").textContent = spec.context || "";
+    byId("context").hidden = !spec.context;
+    const weight = spec.questions.reduce((n, q) => n + q.weight, 0);
+    byId("summary").textContent = "共 " + spec.questions.length + " 题　·　总权重 " + weight + " 分";
+    spec.questions.forEach(showQuestion);
+    progress();
+    byId("save").textContent = revision > 0 ? "草稿已载入" : "草稿自动保存";
+    byId("message").textContent = "";
+    byId("retry").hidden = true;
+    form.hidden = false;
+    if (state.submitted) done(false);
+  } catch (error) {
+    byId("title").textContent = "试卷暂时无法打开";
+    byId("message").textContent = "请确认本地服务正在运行，并使用终端显示的地址。 " + error.message;
+    retryButton("重新载入", () => location.reload());
+  }
+}
+
+form.addEventListener("submit", event => { event.preventDefault(); finish(false); });
+byId("close").addEventListener("click", () => finish(true));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && spec) saveDraft();
+});
+window.addEventListener("beforeunload", event => {
+  if (!submitted && (submitting || editVersion !== savedVersion)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+load();
+</script>
+</body>
+</html>
