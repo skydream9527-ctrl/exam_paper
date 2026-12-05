@@ -1,31 +1,44 @@
 {
-  "title": "预约系统 · 首版范围确认卷",
-  "task": "开发门店预约系统的首版，让顾客可以预约门店时段，并按确认的访问、通知和取消规则验收。",
-  "context": "项目目标是让顾客预约门店时段。本轮确认谁可以预约、发哪些通知，以及如何验收取消预约。",
+  "title": "博客迁移到静态站点 · 开工确认卷",
+  "task": "把现有的 WordPress 博客迁移到静态站点生成器，保留文章和评论，迁移后由 Agent 负责部署和验收。",
+  "context": "我已经盘点了现有站点：共 214 篇文章、约 1,900 条评论，日均约 300 次访问，没有会员登录。迁移前有四件事需要你拍板。",
+  "next": "Agent 按你的决定搭建新站点并迁移内容",
   "questions": [
     {
-      "id": "Q1", "type": "single", "weight": 45, "required": true,
-      "prompt": "首版向哪些顾客开放预约？",
-      "impact": "决定入口是否公开，以及服务端如何验证顾客身份。",
+      "id": "cutover", "type": "single", "weight": 45, "required": true,
+      "prompt": "迁移采用哪种切换方式？",
+      "background": "站点没有登录功能，切换风险主要在链接失效和内容遗漏。",
+      "impact": "决定是否要同时维护两套站点，以及上线当天的停机时间。",
       "options": [
-        {"id": "member", "label": "仅限现有会员，使用门店会员身份登录"},
-        {"id": "public", "label": "向所有顾客开放，用手机号验证身份"}
+        {"id": "big_bang", "label": "一次性切换", "detail": "停机约 1 小时，之后只维护新站。"},
+        {"id": "parallel", "label": "新旧并行两周", "detail": "不停机，但两周内的新文章要同时发在两边。"}
+      ],
+      "allow_other": true,
+      "suggest": {"answer": "parallel", "reason": "访问量小，并行的同步成本低，出问题还能随时切回旧站。"}
+    },
+    {
+      "id": "scope", "type": "multi", "weight": 30, "required": true,
+      "prompt": "本轮要迁移哪些内容？",
+      "impact": "每多选一项，迁移脚本和上线前的检查清单就多一部分。",
+      "options": [
+        {"id": "posts", "label": "文章与图片"},
+        {"id": "comments", "label": "评论", "detail": "需要接入第三方评论服务。"},
+        {"id": "analytics", "label": "访问统计历史", "detail": "只能导出为静态报表，无法继续累计。"}
       ]
     },
     {
-      "id": "Q2", "type": "multi", "weight": 35, "required": true,
-      "prompt": "首版要在哪些环节向顾客发送通知？",
-      "impact": "决定要接入哪些业务事件，以及是否需要定时任务。至少选择一项。",
-      "options": [
-        {"id": "created", "label": "预约成功后发送确认"},
-        {"id": "reminder", "label": "到店前一天发送提醒"},
-        {"id": "cancelled", "label": "取消成功后发送确认"}
-      ]
+      "id": "acceptance", "type": "text", "weight": 15, "required": false,
+      "prompt": "怎样算迁移成功？",
+      "impact": "我会把你的标准写成上线前的检查清单。一两条即可，例如抽查哪些页面、允许多少失效链接。"
     },
     {
-      "id": "Q3", "type": "text", "weight": 20, "required": false,
-      "prompt": "举一个临近到店时顾客申请取消的例子，说明你期望的处理结果。",
-      "impact": "用于编写取消规则与验收用例。可以给出预约时间、申请时间及预期结果。"
+      "id": "old_links", "type": "single", "weight": 10, "required": false,
+      "prompt": "旧文章链接怎么处理？",
+      "impact": "决定是否需要维护一张跳转表。",
+      "options": [
+        {"id": "redirect", "label": "全部 301 跳转到新地址"},
+        {"id": "keep", "label": "新站沿用旧的链接格式", "detail": "不需要跳转，但新站的目录结构要迁就旧格式。"}
+      ]
     }
   ]
 }

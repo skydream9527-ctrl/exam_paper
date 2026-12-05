@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "exam-paper"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CLI = [sys.executable, "-B", str(SKILL / "scripts" / "paper.py")]
 
 
@@ -22,7 +23,7 @@ class PaperRoundTrip(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name) / "round"
-        self.create = [*CLI, "create", str(SKILL / "references/example.json"), "--out", str(self.directory)]
+        self.create = [*CLI, "create", str(FIXTURES / "appointment.json"), "--out", str(self.directory)]
         subprocess.run(self.create, check=True, capture_output=True)
         self.serve = [*CLI, "serve", str(self.directory)]
 
