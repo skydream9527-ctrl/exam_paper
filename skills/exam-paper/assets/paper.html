@@ -56,6 +56,10 @@
     .suggest { margin: .8em 0 0; padding: .6em .85em; border-left: 3px solid #b08a2e; background: #fbf7ea; font-size: .93rem; }
     .suggest .reason { display: block; color: var(--muted); }
     textarea { width: 100%; min-height: 6.5rem; display: block; resize: vertical; border: 1px solid #a3afa2; background: white; color: inherit; font: inherit; border-radius: 5px; padding: .65rem .8rem; margin-top: .5em; }
+    .blank { display: flex; align-items: baseline; flex-wrap: wrap; gap: .3em .6em; margin-top: .6em; }
+    .blank input { flex: 0 1 18rem; min-width: 8rem; min-height: 44px; border: 0; border-bottom: 2px solid #a3afa2; border-radius: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; padding: .35rem .2rem; }
+    .blank input:focus { border-bottom-color: var(--green); }
+    .unit { color: var(--muted); }
     .note { display: block; margin-top: .7em; }
     .note-label { font-size: .9rem; color: var(--muted); }
     .note textarea { min-height: 4.5rem; margin-top: .25em; }
@@ -83,7 +87,7 @@
     [hidden] { display: none !important; }
     @media(max-width: 640px) {
       main { margin: 0; min-height: 100vh; border-width: 0; box-shadow: none; }
-      .choice input, textarea { scroll-margin-top: 4rem; }
+      .choice input, .blank input, textarea { scroll-margin-top: 4rem; }
       .overview a { grid-template-columns: 1.6em 1fr auto; }
       .overview .req { display: none; }
     }
@@ -122,7 +126,7 @@
 "use strict";
 const byId = id => document.getElementById(id);
 const form = byId("form");
-const TYPES = {single: "单选", multi: "多选", text: "简答"};
+const TYPES = {single: "单选", multi: "多选", blank: "填空", text: "简答"};
 const OTHER = "other";
 const OTHER_OPTION = {id: OTHER, label: "其他", detail: "选项都不合适时选它，并在下方写明你的想法。"};
 const DEFAULT_NEXT = "Agent 按你的答案继续当前任务";
@@ -143,7 +147,9 @@ function element(tag, text, cls) {
 
 const letter = index => String.fromCharCode(65 + index);
 const total = () => spec.questions.reduce((sum, q) => sum + q.weight, 0);
+const isChoice = q => q.type === "single" || q.type === "multi";
 const optionsOf = q => q.allow_other ? [...q.options, OTHER_OPTION] : q.options;
+const withUnit = (q, value) => q.unit ? value + " " + q.unit : value;
 const payload = () => ({revision, answers, notes});
 
 async function request(path, body, keepalive) {
@@ -220,7 +226,7 @@ function changed(q) {
 function edited(q, value) {
   answers[q.id] = value;
   if (!hasAnswer(q.id)) delete answers[q.id];
-  if (q.type !== "text") syncNote(q);
+  if (isChoice(q)) syncNote(q);
   changed(q);
 }
 
@@ -276,7 +282,7 @@ function showIntro() {
     "本卷共 " + spec.questions.length + " 题，满分 " + total() + " 分。分值代表这个决定对项目的影响，分越高越值得细想。",
     "标「必答」的题答完才能交卷。选答题拿不准可以留空，Agent 会当作待定。",
   ];
-  const choices = spec.questions.filter(q => q.type !== "text");
+  const choices = spec.questions.filter(isChoice);
   if (choices.length) {
     rules.push("选择题可以附补充说明。" + (choices.some(q => q.allow_other) ? "选项都不合适时，选「其他」并写明想法。" : ""));
   }
@@ -301,7 +307,7 @@ function showIntro() {
 
 function suggestion(q) {
   const answer = q.suggest.answer;
-  const shown = q.type === "text" ? answer : choiceText(q, Array.isArray(answer) ? answer : [answer]);
+  const shown = isChoice(q) ? choiceText(q, Array.isArray(answer) ? answer : [answer]) : withUnit(q, answer);
   const box = element("p", undefined, "suggest");
   box.append(element("b", "Agent 建议"), element("span", shown), element("span", "理由：" + q.suggest.reason, "reason"));
   return box;
@@ -365,6 +371,29 @@ function showChoices(q, number, group) {
   }
 }
 
+function writtenAnswer(q, number) {
+  const label = "第 " + number + " 题的回答";
+  if (q.type === "text") {
+    const area = element("textarea");
+    area.setAttribute("aria-label", label);
+    area.value = answers[q.id] || "";
+    area.addEventListener("input", () => edited(q, area.value));
+    return area;
+  }
+  // A blank takes one value on one line, followed by its unit.
+  const line = element("label", undefined, "blank");
+  const input = element("input");
+  input.type = "text";
+  input.setAttribute("aria-label", q.unit ? label + "（单位：" + q.unit + "）" : label);
+  input.value = answers[q.id] || "";
+  input.addEventListener("input", () => edited(q, input.value));
+  // Enter in a text field would submit the whole paper.
+  input.addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) event.preventDefault(); });
+  line.append(input);
+  if (q.unit) line.append(element("span", q.unit, "unit"));
+  return line;
+}
+
 function showQuestion(q, index) {
   const number = index + 1;
   const group = element("fieldset");
@@ -384,18 +413,14 @@ function showQuestion(q, index) {
   impact.id = "impact-" + number;
   group.setAttribute("aria-describedby", impact.id);
   group.append(impact);
-  if (q.type === "text") {
-    if (q.suggest) group.append(suggestion(q));
-    const area = element("textarea");
-    area.setAttribute("aria-label", "第 " + number + " 题的回答");
-    area.value = answers[q.id] || "";
-    area.addEventListener("input", () => edited(q, area.value));
-    group.append(area);
-  } else {
+  if (isChoice(q)) {
     showChoices(q, number, group);
     if (q.suggest) group.append(suggestion(q));
     group.append(...noteBlock(q, number));
     syncNote(q);
+  } else {
+    if (q.suggest) group.append(suggestion(q));
+    group.append(writtenAnswer(q, number));
   }
   byId("questions").append(group);
 }
@@ -409,7 +434,7 @@ function recapItem(q) {
   const item = element("li");
   const answered = hasAnswer(q.id);
   const value = answers[q.id];
-  const shown = !answered ? "未作答" : q.type === "text" ? value : choiceText(q, Array.isArray(value) ? value : [value]);
+  const shown = !answered ? "未作答" : isChoice(q) ? choiceText(q, Array.isArray(value) ? value : [value]) : withUnit(q, value);
   item.append(element("span", q.prompt), element("span", shown, answered ? "recap-answer" : "recap-answer empty"));
   if (hasNote(q.id)) item.append(element("span", "补充说明：" + notes[q.id], "recap-note"));
   return item;

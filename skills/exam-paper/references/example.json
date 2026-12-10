@@ -1,14 +1,14 @@
 {
   "title": "博客迁移到静态站点 · 开工确认卷",
   "task": "把现有的 WordPress 博客迁移到静态站点生成器，保留文章和评论，迁移后由 Agent 负责部署和验收。",
-  "context": "我已经盘点了现有站点：共 214 篇文章、约 1,900 条评论，日均约 300 次访问，没有会员登录。迁移前有四件事需要你拍板。",
+  "context": "我已经盘点了现有站点：共 214 篇文章、约 1,900 条评论，日均约 300 次访问，没有会员登录。迁移前有五件事需要你拍板，按影响从大到小排列。",
   "next": "Agent 按你的决定搭建新站点并迁移内容",
   "questions": [
     {
-      "id": "cutover", "type": "single", "weight": 45, "required": true,
+      "id": "cutover", "type": "single", "weight": 40, "required": true,
       "prompt": "迁移采用哪种切换方式？",
       "background": "站点没有登录功能，切换风险主要在链接失效和内容遗漏。",
-      "impact": "决定是否要同时维护两套站点，以及上线当天的停机时间。",
+      "impact": "决定是否要同时维护两套站点，以及上线当天的停机时间。选错要重做整个上线方案。",
       "options": [
         {"id": "big_bang", "label": "一次性切换", "detail": "停机约 1 小时，之后只维护新站。"},
         {"id": "parallel", "label": "新旧并行两周", "detail": "不停机，但两周内的新文章要同时发在两边。"}
@@ -17,7 +17,7 @@
       "suggest": {"answer": "parallel", "reason": "访问量小，并行的同步成本低，出问题还能随时切回旧站。"}
     },
     {
-      "id": "scope", "type": "multi", "weight": 30, "required": true,
+      "id": "scope", "type": "multi", "weight": 25, "required": true,
       "prompt": "本轮要迁移哪些内容？",
       "impact": "每多选一项，迁移脚本和上线前的检查清单就多一部分。",
       "options": [
@@ -32,7 +32,12 @@
       "impact": "我会把你的标准写成上线前的检查清单。一两条即可，例如抽查哪些页面、允许多少失效链接。"
     },
     {
-      "id": "old_links", "type": "single", "weight": 10, "required": false,
+      "id": "budget", "type": "blank", "weight": 12, "required": false, "unit": "元/月",
+      "prompt": "新站每月的托管预算上限是多少？",
+      "impact": "决定部署在哪里：填 0 只用免费静态托管；有预算时可以选带 CDN 加速的付费托管。填一个数字即可。"
+    },
+    {
+      "id": "old_links", "type": "single", "weight": 8, "required": false,
       "prompt": "旧文章链接怎么处理？",
       "impact": "决定是否需要维护一张跳转表。",
       "options": [

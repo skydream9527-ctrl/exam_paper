@@ -3,9 +3,9 @@
 import html
 import re
 
-from model import OTHER
+from model import CHOICE_TYPES, OTHER
 
-TYPES = {"single": "单选", "multi": "多选", "text": "简答"}
+TYPES = {"single": "单选", "multi": "多选", "blank": "填空", "text": "简答"}
 DEFAULT_NEXT = "Agent 按你的答案继续当前任务"
 BLANK = "_" * 32
 SHORT_BLANK = "_" * 16
@@ -25,6 +25,10 @@ def letter(index):
     return chr(ord("A") + index)
 
 
+def with_unit(value, q):
+    return f'{value} {md(q["unit"])}' if q.get("unit") else value
+
+
 def requirement(q):
     return "必答" if q["required"] else "选答"
 
@@ -35,7 +39,7 @@ def rules(questions):
         f"本卷共 {len(questions)} 题，满分 {total} 分。分值代表这个决定对项目的影响，分越高越值得细想。",
         "标「必答」的题答完才能交卷。选答题拿不准可以留空，Agent 会当作待定。",
     ]
-    choices = [q for q in questions if q["type"] != "text"]
+    choices = [q for q in questions if q["type"] in CHOICE_TYPES]
     if choices:
         note = "选择题可以附补充说明。"
         if any(q.get("allow_other") for q in choices):
@@ -49,8 +53,8 @@ def suggestion(q):
     if "suggest" not in q:
         return []
     answer = q["suggest"]["answer"]
-    if q["type"] == "text":
-        shown = md(answer)
+    if q["type"] not in CHOICE_TYPES:
+        shown = with_unit(md(answer), q)
     else:
         lettered = {option["id"]: f'{letter(i)}. {md(option["label"])}' for i, option in enumerate(q["options"])}
         shown = "、".join(lettered[key] for key in (answer if isinstance(answer, list) else [answer]))
@@ -64,6 +68,8 @@ def question_markdown(number, q):
     lines += [f'**影响**：{md(q["impact"])}', ""]
     if q["type"] == "text":
         return lines + suggestion(q) + [f"答：{BLANK}", ""]
+    if q["type"] == "blank":
+        return lines + suggestion(q) + [f"答：{with_unit(SHORT_BLANK, q)}", ""]
     for index, option in enumerate(q["options"]):
         detail = f' —— {md(option["detail"])}' if "detail" in option else ""
         lines.append(f'- [ ] **{letter(index)}.** {md(option["label"])}{detail}')
@@ -107,6 +113,8 @@ def decision_markdown(row):
     lines = [f'### {row["id"]} · {md(row["prompt"])}', "", md(row["impact"]), ""]
     if row["type"] == "text":
         lines += quoted(row["answer"])
+    elif row["type"] == "blank":
+        lines.append("> " + with_unit(md(row["answer"]), row))
     else:
         keys = row["answer"] if isinstance(row["answer"], list) else [row["answer"]]
         lines += ["- " + ("其他（见补充说明）" if key == OTHER else md(label))

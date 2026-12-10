@@ -96,18 +96,20 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(state["spec"]["next"], "Agent 按你的决定搭建新站点并迁移内容")
         for invalid in (["unknown"], ["posts", "posts"], "posts"):
             self.assertEqual(self.post("submit", 1, {**draft, "scope": invalid})[0], 400)
-        chosen = {"cutover": "other", "scope": ["posts", "comments"]}
+        chosen = {"cutover": "other", "scope": ["posts", "comments"], "budget": "50"}
         self.assertEqual(self.post("submit", 1, chosen)[0], 400)
+        self.assertEqual(self.post("submit", 1, {**chosen, "budget": "50\n80"}, {"cutover": "先迁移技术栏目"})[0], 400)
         self.assertEqual(self.post("submit", 1, chosen, {"cutover": "先迁移技术栏目"})[0], 200)
         output, errors = resumed.communicate(timeout=5)
         self.assertEqual(resumed.returncode, 0, errors)
         receipt = json.loads(output)
         self.assertEqual(receipt, json.loads(self.read("answers.json")))
-        self.assertEqual((receipt["status"], receipt["score"]), ("submitted", {"total": 100, "answered": 75}))
-        cutover, scope, acceptance, _ = receipt["decisions"]
+        self.assertEqual((receipt["status"], receipt["score"]), ("submitted", {"total": 100, "answered": 77}))
+        cutover, scope, acceptance, budget, _ = receipt["decisions"]
         self.assertEqual((cutover["answer_labels"], cutover["note"]), (["其他"], "先迁移技术栏目"))
         self.assertEqual(len(scope["answer_labels"]), 2)
         self.assertIsNone(acceptance["answer"])
+        self.assertEqual((budget["answer"], budget["unit"]), ("50", "元/月"))
         handoff = self.read("handoff.md")
         self.assertIn("把现有的 WordPress 博客迁移到静态站点生成器", handoff)
         self.assertIn("- 其他（见补充说明）", handoff)
@@ -117,6 +119,33 @@ class PaperRoundTrip(unittest.TestCase):
         reread = subprocess.run(self.serve, check=True, capture_output=True, encoding="utf-8", timeout=5)
         self.assertEqual(reread.stdout, output)
         self.assertEqual(self.read("handoff.md"), handoff)
+
+    def write_spec(self, name, change):
+        spec = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        change(spec)
+        path = self.directory.parent / name
+        path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_create_refuses_scores_that_do_not_rank_the_decisions(self):
+        def unranked(spec):
+            spec["questions"][0]["weight"] = 20
+        path = self.write_spec("unranked.json", unranked)
+        target = self.directory.parent / "unranked"
+        made = subprocess.run([*CLI, "create", str(path), "--out", str(target)], check=False,
+                              capture_output=True, encoding="utf-8", timeout=5, env=UTF8)
+        self.assertNotEqual(made.returncode, 0)
+        self.assertIn("当前合计 80 分", made.stderr)
+        self.assertIn("从高到低", made.stderr)
+        self.assertFalse(target.exists())
+
+    def test_papers_made_before_the_score_rules_still_hand_in(self):
+        spec = json.loads(self.read("spec.json"))
+        spec["questions"][0]["weight"] = 5
+        (self.directory / "spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        recorded = self.record({"answers": REQUIRED})
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.assertEqual(json.loads(recorded.stdout)["score"], {"total": 65, "answered": 30})
 
     def test_leaving_the_page_closes_the_paper(self):
         self.assertNotEqual(subprocess.run([*self.serve, "--close-grace", "0"], check=False,

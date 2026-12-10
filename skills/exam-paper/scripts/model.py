@@ -8,6 +8,8 @@ OTHER = "other"
 OTHER_LABEL = "其他"
 MAX_OPTIONS = 25
 CHOICE_TYPES = ("single", "multi")
+WRITTEN_TYPES = ("blank", "text")
+FULL_MARKS = 100
 STATUSES = ("submitted", "closed")
 
 
@@ -44,14 +46,20 @@ def records(value, field, minimum=1, maximum=None):
     return value
 
 
+def one_line(value):
+    return "\n" not in value and "\r" not in value
+
+
 def validate_suggest(q, choices):
     qid, suggest = q["id"], q["suggest"]
     if not isinstance(suggest, dict):
         raise ValueError(f"{qid}.suggest 须为对象")
     nonempty(suggest.get("reason"), f"{qid}.suggest.reason")
     answer = suggest.get("answer")
-    if q["type"] == "text":
+    if q["type"] in WRITTEN_TYPES:
         nonempty(answer, f"{qid}.suggest.answer")
+        if q["type"] == "blank" and not one_line(answer):
+            raise ValueError(f"{qid}.suggest.answer 是填空题的建议值，只能写一行")
     elif q["type"] == "single":
         if not isinstance(answer, str) or answer not in choices:
             raise ValueError(f"{qid}.suggest.answer 须为本题的一个选项 id")
@@ -83,12 +91,16 @@ def validate_question(q):
         raise ValueError(f"{qid}.required 须为布尔值")
     if q.get("type") in CHOICE_TYPES:
         validate_choices(q)
-    elif q.get("type") == "text":
+    elif q.get("type") in WRITTEN_TYPES:
         for key in ("options", "allow_other"):
             if key in q:
-                raise ValueError(f"{qid} 简答题不能设置 {key}")
+                raise ValueError(f"{qid} 是{'填空' if q['type'] == 'blank' else '简答'}题，不能设置 {key}")
     else:
-        raise ValueError(f"{qid}.type 须为 single、multi 或 text")
+        raise ValueError(f"{qid}.type 须为 single、multi、blank 或 text")
+    if "unit" in q:
+        if q["type"] != "blank":
+            raise ValueError(f"{qid} 不是填空题，不能设置 unit")
+        nonempty(q["unit"], f"{qid}.unit")
     if "suggest" in q:
         validate_suggest(q, {option["id"] for option in q.get("options", [])})
 
@@ -103,6 +115,32 @@ def validate_spec(spec) -> dict:
     for q in records(spec.get("questions"), "questions"):
         validate_question(q)
     return spec
+
+
+def check_weights(spec):
+    """Authoring rule for new papers: the scores must rank the decisions.
+
+    Kept apart from validate_spec so papers created before the rule still serve.
+    """
+    questions = spec["questions"]
+    weights = [q["weight"] for q in questions]
+    problems = []
+    if sum(weights) != FULL_MARKS:
+        problems.append(f"整卷分值须合计 {FULL_MARKS} 分，当前合计 {sum(weights)} 分。"
+                        "每题的分值就是它在本轮决定中的占比，请按重要性重新分配。")
+    climb = next((i for i in range(1, len(weights)) if weights[i] > weights[i - 1]), None)
+    if climb is not None:
+        ranked = sorted(questions, key=lambda q: -q["weight"])
+        order = "、".join(f'{q["id"]}（{q["weight"]}）' for q in ranked)
+        problems.append(f"题目须按分值从高到低排列：第 {climb + 1} 题（{weights[climb]} 分）"
+                        f"高于第 {climb} 题（{weights[climb - 1]} 分）。建议顺序：{order}。")
+    top = max(weights)
+    leaders = [str(i) for i, weight in enumerate(weights, 1) if weight == top]
+    if len(leaders) > 1:
+        problems.append(f"第 {'、'.join(leaders)} 题都是最高分 {top} 分。"
+                        "想清楚哪个决定最重要，只让一题拿最高分。")
+    if problems:
+        raise ValueError("分值需要调整：\n" + "\n".join(f"- {problem}" for problem in problems))
 
 
 def load_spec(path: Path) -> dict:
@@ -128,6 +166,8 @@ def check_value(q, value):
             raise ValueError(f"{q['id']} 需要不重复的有效选项列表")
     elif not isinstance(value, str) or (q["type"] == "single" and value not in choices):
         raise ValueError(f"{q['id']} 答案格式或选项有误")
+    elif q["type"] == "blank" and not one_line(value):
+        raise ValueError(f"{q['id']} 是填空题，只填一个值，不能换行")
 
 
 def check_notes(spec, notes):
@@ -164,8 +204,10 @@ def decision(q, value, note):
     if value is not None and not has_answer(value):
         value = None
     row = {key: q[key] for key in ("id", "prompt", "type", "impact", "weight", "required")}
+    if "unit" in q:
+        row["unit"] = q["unit"]
     row["answer"] = value
-    if q["type"] != "text" and value is not None:
+    if q["type"] in CHOICE_TYPES and value is not None:
         labels = {option["id"]: option["label"] for option in q["options"]}
         labels[OTHER] = OTHER_LABEL
         row["answer_labels"] = [labels[key] for key in (value if isinstance(value, list) else [value])]

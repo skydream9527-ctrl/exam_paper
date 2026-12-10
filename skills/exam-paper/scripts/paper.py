@@ -14,13 +14,14 @@ from files import (
     set_paper_session,
     write_atomic,
 )
-from model import answers_from_receipt, load_spec, receipt
+from model import answers_from_receipt, check_weights, load_spec, receipt
 from render import render_handoff, render_markdown
 from server import PaperServer, https_endpoint
 
 
 def create(spec_path, directory):
     spec = load_spec(spec_path)
+    check_weights(spec)
     markdown = render_markdown(spec)
     directory.mkdir(mode=0o700, parents=True)
     try:
