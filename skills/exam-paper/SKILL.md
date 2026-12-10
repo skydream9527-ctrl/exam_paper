@@ -32,7 +32,7 @@ description: Agent 需要用户拍板几项影响实施范围、业务规则或�
 - 题目按分值从高到低排列，用户先看到最重要的决定。
 - 分值与 `required` 无关：分值看影响，必答看缺了它会不会阻塞本轮工作。
 
-`create` 会检查合计、排列顺序和最高分，不通过时一次列出所有要调整的地方。
+`create` 会检查合计、排列顺序和最高分，以及题数（最多 30 题）和各字段长度，不通过时一次列出所有要调整的地方。
 
 ## 选题型：先想答案长什么样
 
@@ -60,6 +60,7 @@ description: Agent 需要用户拍板几项影响实施范围、业务规则或�
 | `context` | 本轮目标和已知前提，显示为"本轮背景" |
 | `next` | 交卷后你接着做什么，显示在卷首 |
 | `task` | 原任务目标和续作所需背景，只写入交接材料。预计会换聊天续作时填写 |
+| `task_id` | 可选，同一任务多轮试卷共用的英文标识，例如 `blog-migration`，用于列表和归档 |
 | `questions` | 题目列表 |
 
 每道题必填 `id`、`type`、`weight`、`required`、`prompt`、`impact`：
@@ -79,31 +80,62 @@ description: Agent 需要用户拍板几项影响实施范围、业务规则或�
 
 ## 发卷
 
-以下命令中的 `SKILL_DIR` 代表本文件所在目录。每轮使用一个新的输出目录。
+以下命令中的 `SKILL_DIR` 代表本文件所在目录。试卷放在项目根目录的 `.exam-paper/<日期-任务>/round-NN`，每轮一个新目录；回执是正式交接材料，不要放进会被清理的临时目录。
 
 ```sh
-python3 "$SKILL_DIR/scripts/paper.py" create questions.json --out ./round-01
-python3 "$SKILL_DIR/scripts/paper.py" serve ./round-01
+python3 "$SKILL_DIR/scripts/paper.py" create questions.json --out .exam-paper/2026-12-10-blog/round-01
+python3 "$SKILL_DIR/scripts/paper.py" serve .exam-paper/2026-12-10-blog/round-01
 ```
 
-- `serve` 要在后台运行：它会一直等到交卷，再在标准输出打印回执并退出。Claude Code 中用后台命令启动，进程结束时会收到通知；Codex 中保持这个进程并查看它的输出。不要为同一目录再启动第二个 `serve`。
-- 标准错误的第一行是答题链接。宿主有内置浏览器面板时，优先在面板里打开它。
-- 用两三句话告诉用户：有几个决定需要拍板、最高分那题为什么最重要、答题链接、卷面 `paper.md` 的路径，以及"填完点「提交试卷」或直接关闭页面都可以"。
+- `serve` 要在后台运行：它一直等到试卷结束，再在标准输出打印回执并退出。标准错误第一行是答题链接。
+- **打开答题页**：本机发卷时 `serve` 默认用系统浏览器打开答题页。宿主有内置浏览器面板时加 `--no-open`，再用面板打开第一行的链接。无法打开时服务照常等待，把链接发给用户即可。
+- **交卷后接着干活**，按宿主选择：
+  - Claude Code：用后台命令运行 `serve`，进程结束时宿主会唤醒你，用户不用再发消息。
+  - Codex：保持这个进程并查看它的输出。
+  - 其他宿主（如 TRAE）：先确认宿主会在后台命令结束时自动发起新回合。宿主提供回调命令时，用 `--notify '命令'` 接上，交卷事件的 JSON 从标准输入传入。两者都做不到时，如实告诉用户"交卷后回到聊天说一声"，不要说成会自动继续。
+- 用两三句话告诉用户：有几个决定需要拍板、最高分那题为什么最重要、答题链接、卷面 `paper.md` 的路径，以及"填完点「提交试卷」；想稍后再答点「暂存并关闭」；直接关闭页面也会交卷"。
 - 等待期间只做与这些决定无关的准备。
 
-用户在手机或其他设备上答题、而你运行在云端时，先确认宿主提供用户能访问的 HTTPS 端口转发，再把入口传给 `serve`，例如 `serve ./round-01 --port 8765 --public-url https://papers.example.com/agent`。只有转发器必须从容器外连入时才加 `--bind 0.0.0.0`。完整链接本身就授予答题权限，只私发给答题人；这时 `paper.md` 不含链接，可以单独分享。
+按需加的选项（完整说明见 [命令参考](references/commands.md)）：
+
+| 场景 | 选项 |
+| --- | --- |
+| 用户可能分几次答完，关闭页面不应交卷 | `--close-action park` |
+| 决定有时限，过期要按已有答案处理 | `--timeout 2h`，到期生成 `expired` 回执 |
+| 长时间没人答需要催一下 | `--remind 30m --remind-max 3`，提醒只催促，不会交卷 |
+| 远程链接需要有效期 | `--link-ttl 1d` |
+
+用户在手机或其他设备上答题、而你运行在云端时，先确认宿主提供用户能访问的 HTTPS 端口转发，再把入口传给 `serve`，例如 `serve DIR --port 8765 --public-url https://papers.example.com/agent`。只有转发器必须从容器外连入时才加 `--bind 0.0.0.0`。远程发卷不会在本机打开页面。完整链接本身就授予答题权限，只私发给答题人；这时 `paper.md` 不含链接，可以单独分享。
+
+## 等待期间
+
+- 不要为同一目录再启动第二个 `serve`。用 `status DIR` 查看状态、当前链接和下一步。
+- 等待被打断（进程被结束、宿主重启）时运行 `resume DIR`：沿用上次的选项和链接，草稿保留；原端口被占用时会提示新链接，把新链接告诉用户。宿主重启后用 `list` 找出 `stopped` 的试卷。
+- 用户暂存离开时，`status` 显示 `parked`，服务继续等待，用户回来用同一链接接着答。
+- 用户决定不答了，或需求变了：`cancel DIR --reason "原因"`。
+- 链接泄露或过期：`revoke DIR`，把输出的新链接私发给用户，旧链接立即失效。
 
 ## 收卷
 
-回执的 `status` 有两种：
-
-- `submitted`：用户点了「提交试卷」，必答题都已作答。
-- `closed`：用户直接关闭了页面，10 秒内没有重新打开（`serve --close-grace 秒数` 可调）。`missing` 列出没答的必答题。手机切到后台不算关闭。
-
-拿到 `closed` 且 `missing` 不为空时，只在聊天里追问缺的那几题。用户在聊天里作答时，先停止这一轮的 `serve`，再把答复写成 JSON 并记录：
+后台的 `serve` 结束后，先确认完成事件，再处理回执：
 
 ```sh
-python3 "$SKILL_DIR/scripts/paper.py" record ./round-01 reply.json
+python3 "$SKILL_DIR/scripts/paper.py" ack DIR
+```
+
+退出码 3 表示这个事件已由别的回合处理过：不要重复续作，只告诉用户已经处理。
+
+回执的 `status`：
+
+- `submitted`：用户点了「提交试卷」，必答题都已作答。
+- `closed`：用户直接关闭了页面，10 秒内没有重新打开（`--close-grace 秒数` 可调）。手机切到后台、点「暂存并关闭」都不算。
+- `expired`：到了 `--timeout` 的期限仍未提交。答案是用户留下的草稿，不是用户的确认。
+- `cancelled`：试卷被取消。不要按其中的答案继续原任务，问用户接下来怎么做。
+
+拿到 `closed` 或 `expired` 且 `missing` 不为空时，只在聊天里追问缺的那几题。用户在聊天里作答时，先确认这一轮的 `serve` 已结束，再把答复写成 JSON 并记录：
+
+```sh
+python3 "$SKILL_DIR/scripts/paper.py" record DIR reply.json
 ```
 
 ```json
@@ -112,9 +144,7 @@ python3 "$SKILL_DIR/scripts/paper.py" record ./round-01 reply.json
 
 单选写选项 id，多选写 id 列表，填空和简答写原文（填空只写一行）；选「其他」写 `other` 并在 `notes` 里写明；未答的选答题省略。卷面上题号是序号、选项是字母，用户回复"1B 2AC"时按卷面顺序换算成 id。
 
-`record` 与答题页使用相同的校验。没有回执时生成 `submitted` 回执；已有 `closed` 回执时，在原答案基础上补全为 `submitted`；已经 `submitted` 时拒绝。
-
-单纯保存草稿不算交卷。等待被打断时，对原目录重新运行 `serve`：有草稿就恢复，已有回执就直接读回。
+`record` 与答题页使用相同的校验。没有回执时生成 `submitted` 回执；已有 `closed` 或 `expired` 回执时，在原答案基础上补全为 `submitted` 并产生新的完成事件，记录后同样运行 `ack`；`submitted` 和 `cancelled` 拒绝记录。
 
 ## 继续原任务
 
@@ -124,4 +154,6 @@ python3 "$SKILL_DIR/scripts/paper.py" record ./round-01 reply.json
 4. 答案之间有实际冲突时，指出受影响的工作，只追问能解决冲突的题。
 5. 答案只在本轮任务已授权的范围内生效。
 
-换一个聊天续作时，把试卷目录里 `handoff.md` 的路径交给新聊天，或直接附上文件。它包含原任务、本轮背景、交卷方式、已确认的决定和待确认事项。需要逐题原文时读同目录的 `answers.json`。
+被唤醒时不记得原任务（新回合、换了聊天），读完成事件或回执旁的 `handoff.md` 恢复上下文：它包含原任务、本轮背景、交卷方式、已确认的决定、待确认事项和完成事件编号。需要逐题原文时读同目录的 `answers.json`。
+
+需要长期留存的决定，用 `archive DIR --to <归档目录>` 把正式回执按 `task_id` 归档；草稿、链接凭据和日志不会被复制。

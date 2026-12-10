@@ -10,7 +10,17 @@ MAX_OPTIONS = 25
 CHOICE_TYPES = ("single", "multi")
 WRITTEN_TYPES = ("blank", "text")
 FULL_MARKS = 100
-STATUSES = ("submitted", "closed")
+STATUSES = ("submitted", "closed", "expired", "cancelled")
+MAX_QUESTIONS = 30
+MAX_SPEC_BYTES = 1024 * 1024
+# Authoring limits, checked by create: a paper that is short enough to read is short enough to answer.
+TEXT_LIMITS = {"title": 120, "context": 4000, "task": 4000, "next": 200}
+QUESTION_LIMITS = {"prompt": 300, "background": 2000, "impact": 2000, "unit": 20}
+OPTION_LIMITS = {"label": 200, "detail": 1000}
+SUGGEST_LIMITS = {"answer": 2000, "reason": 1000}
+# Answer limits, checked on every save: they bound what the page can write to disk.
+ANSWER_LIMITS = {"blank": 500, "text": 20000}
+NOTE_LIMIT = 4000
 
 
 def nonempty(value, field):
@@ -25,9 +35,17 @@ def optional_text(container, key, field):
 
 
 def identifier(value, field):
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", nonempty(value, field)):
-        raise ValueError(f"{field} 须以英文字母开头，其余可用字母、数字、下划线或连字符")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", nonempty(value, field)):
+        raise ValueError(f"{field} 须以英文字母开头，其余可用字母、数字、下划线或连字符，最长 64 个字符")
     return value
+
+
+def too_long(text, limit, field):
+    if isinstance(text, str) and len(text) > limit:
+        # Field paths such as cutover.prompt read better with a space before Chinese text.
+        space = " " if field[-1].isascii() else ""
+        return f"{field}{space}最多 {limit} 字，当前 {len(text)} 字"
+    return None
 
 
 def records(value, field, minimum=1, maximum=None):
@@ -112,6 +130,8 @@ def validate_spec(spec) -> dict:
         nonempty(spec.get(key), key)
     for key in ("task", "next"):
         optional_text(spec, key, key)
+    if "task_id" in spec:
+        identifier(spec["task_id"], "task_id")
     for q in records(spec.get("questions"), "questions"):
         validate_question(q)
     return spec
@@ -143,7 +163,29 @@ def check_weights(spec):
         raise ValueError("分值需要调整：\n" + "\n".join(f"- {problem}" for problem in problems))
 
 
+def check_limits(spec):
+    """Authoring rule for new papers: report every field that is too long at once."""
+    problems = []
+    count = len(spec["questions"])
+    if count > MAX_QUESTIONS:
+        problems.append(f"questions 最多 {MAX_QUESTIONS} 题，当前 {count} 题。一轮只问当前能回答的决定。")
+    problems += [too_long(spec.get(key), limit, key) for key, limit in TEXT_LIMITS.items()]
+    for q in spec["questions"]:
+        qid = q["id"]
+        problems += [too_long(q.get(key), limit, f"{qid}.{key}") for key, limit in QUESTION_LIMITS.items()]
+        for index, option in enumerate(q.get("options", []), 1):
+            problems += [too_long(option.get(key), limit, f"{qid}.options[{index}].{key}")
+                         for key, limit in OPTION_LIMITS.items()]
+        suggest = q.get("suggest", {})
+        problems += [too_long(suggest.get(key), limit, f"{qid}.suggest.{key}") for key, limit in SUGGEST_LIMITS.items()]
+    problems = [problem for problem in problems if problem]
+    if problems:
+        raise ValueError("试卷内容超出长度限制：\n" + "\n".join(f"- {problem}" for problem in problems))
+
+
 def load_spec(path: Path) -> dict:
+    if path.stat().st_size > MAX_SPEC_BYTES:
+        raise ValueError(f"{path.name} 超过 1 MiB，请精简题目内容。")
     return validate_spec(json.loads(path.read_text(encoding="utf-8")))
 
 
@@ -168,6 +210,10 @@ def check_value(q, value):
         raise ValueError(f"{q['id']} 答案格式或选项有误")
     elif q["type"] == "blank" and not one_line(value):
         raise ValueError(f"{q['id']} 是填空题，只填一个值，不能换行")
+    if q["type"] in ANSWER_LIMITS:
+        problem = too_long(value, ANSWER_LIMITS[q["type"]], f"{q['id']} 的回答")
+        if problem:
+            raise ValueError(problem)
 
 
 def check_notes(spec, notes):
@@ -179,6 +225,9 @@ def check_notes(spec, notes):
             raise ValueError(f"补充说明只适用于卷面上的选择题：{qid}")
         if not isinstance(note, str):
             raise ValueError(f"{qid} 的补充说明须为文本")
+        problem = too_long(note, NOTE_LIMIT, f"{qid} 的补充说明")
+        if problem:
+            raise ValueError(problem)
 
 
 def validate_answers(spec, answers, notes, final: bool):
@@ -216,13 +265,15 @@ def decision(q, value, note):
     return row
 
 
-def receipt(spec, answers, notes, status="submitted") -> dict:
-    """Build the hand-in record. A closed paper may miss required answers."""
+def receipt(spec, answers, notes, status="submitted", reason=None) -> dict:
+    """Build the hand-in record. Only a submitted paper must have every required answer."""
     if status not in STATUSES:
         raise ValueError(f"未知的交卷状态：{status}")
     validate_answers(spec, answers, notes, final=status == "submitted")
     decisions = [decision(q, answers.get(q["id"]), notes.get(q["id"])) for q in spec["questions"]]
     result = {"status": status, "title": spec["title"]}
+    if reason:
+        result["reason"] = reason
     if "task" in spec:
         result["task"] = spec["task"]
     result["context"] = spec["context"]

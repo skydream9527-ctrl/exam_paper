@@ -2,150 +2,147 @@
 """Create a Markdown decision paper, wait for its browser submission or record chat answers."""
 
 import argparse
-import json
+import signal
 import sys
 from pathlib import Path
 
-from files import (
-    REMOTE_LINK_NOTE,
-    json_text,
-    links_markdown,
-    serving_lock,
-    set_paper_session,
-    write_atomic,
-)
-from model import answers_from_receipt, check_weights, load_spec, receipt
-from render import render_handoff, render_markdown
-from server import PaperServer, https_endpoint
+import catalog
+import lifecycle
+from files import json_text
+from links import https_endpoint
+from session import AlreadyHandled, parse_duration
+
+# Exit code for a completion event that was already handled; the agent must not continue twice.
+EXIT_HANDLED = 3
 
 
-def create(spec_path, directory):
-    spec = load_spec(spec_path)
-    check_weights(spec)
-    markdown = render_markdown(spec)
-    directory.mkdir(mode=0o700, parents=True)
+def duration(value):
     try:
-        write_atomic(directory / "paper.md", markdown)
-        write_atomic(directory / "spec.json", json_text(spec))
-    except OSError:
-        (directory / "paper.md").unlink(missing_ok=True)
-        directory.rmdir()
-        raise
-    print(directory / "paper.md")
+        return parse_duration(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def deliver(directory, spec):
-    """Refresh the hand-off material from answers.json and print the receipt."""
-    submitted = json.loads((directory / "answers.json").read_text(encoding="utf-8"))
-    handoff = directory / "handoff.md"
-    links = [("查看交卷回执", "answers.json")]
-    try:
-        write_atomic(handoff, render_handoff(spec, submitted))
-        links.append(("查看交接材料", "handoff.md"))
-        print(f"交接材料：{handoff.resolve()}", file=sys.stderr)
-    except (OSError, UnicodeError) as exc:
-        print(f"已交卷，无法写入交接材料：{exc}", file=sys.stderr)
-    try:
-        set_paper_session(directory, links_markdown(*links))
-    except (OSError, UnicodeError) as exc:
-        print(f"已交卷，无法更新 Markdown 回执链接：{exc}", file=sys.stderr)
-    print(json_text(submitted), end="")
+def public_url(value):
+    https_endpoint(value)
+    return value
 
 
-def announce(directory, server, remote):
-    """Mirror the session in paper.md, then print the answer URL as the first stderr line."""
-    warning = None
-    try:
-        # Update paper.md first so it is current once the URL is handed over.
-        local_link = links_markdown(("打开本轮答题页", server.url))
-        set_paper_session(directory, REMOTE_LINK_NOTE if remote else local_link)
-    except (OSError, UnicodeError) as exc:
-        # paper.md may be locked by a viewer on Windows; it only mirrors the link.
-        warning = f"无法更新 paper.md 的答题链接，答题页照常可用：{exc}"
-    print(server.url, file=sys.stderr, flush=True)
-    if warning:
-        print(warning, file=sys.stderr, flush=True)
+def add_serve_options(command):
+    # Defaults stay None so resume can tell given options from the ones it restores.
+    command.add_argument("directory", type=Path)
+    command.add_argument("--no-open", action="store_true",
+                         help="不自动打开浏览器：宿主有内置面板、无界面环境或自动化测试时使用")
+    command.add_argument("--public-url", type=public_url, help="转发到本服务的 HTTPS 入口")
+    command.add_argument("--port", type=int, help="监听端口，默认沿用上次的端口或自动分配")
+    command.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), help="监听地址，默认仅本机")
+    command.add_argument("--close-grace", type=int, metavar="SECONDS",
+                         help="页面关闭后等待多少秒仍未重新打开就收卷，默认 10")
+    command.add_argument("--close-action", choices=("hand-in", "park"),
+                         help="直接关闭页面时：hand-in 收卷（默认），park 只保存草稿并继续等待")
+    command.add_argument("--timeout", type=duration, metavar="DURATION",
+                         help="作答期限，如 30m、2h、1d；到期生成 expired 回执，不算用户确认")
+    command.add_argument("--remind", type=duration, metavar="DURATION", help="每隔多久提醒一次仍未交卷")
+    command.add_argument("--remind-max", type=int, metavar="N", help="最多提醒几次，默认 3")
+    command.add_argument("--link-ttl", type=duration, metavar="DURATION",
+                         help="答题链接有效期；过期后运行 revoke 换发新链接")
+    command.add_argument("--notify", metavar="COMMAND",
+                         help="交卷、暂存或提醒时在 shell 中运行的命令，事件 JSON 从标准输入传入")
 
 
-def serve(directory, bind, port, endpoint, close_grace):
-    spec = load_spec(directory / "spec.json")
-    with serving_lock(directory):
-        if not (directory / "answers.json").exists():
-            with PaperServer(directory, spec, bind, port, endpoint, close_grace) as server:
-                announce(directory, server, remote=endpoint is not None)
-                server.serve_forever(poll_interval=0.1)
-        deliver(directory, spec)
-
-
-REPLY_SHAPE = '回复须写成 {"answers": {题号: 答案}, "notes": {题号: 补充说明}}，notes 可省略。'
-
-
-def read_reply(reply_path):
-    try:
-        reply = json.loads(reply_path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{reply_path} 不是有效的 JSON：{exc}") from exc
-    if not isinstance(reply, dict) or not isinstance(reply.get("answers"), dict):
-        raise ValueError(REPLY_SHAPE)
-    notes = reply.get("notes", {})
-    if not isinstance(notes, dict):
-        raise ValueError(REPLY_SHAPE)
-    return reply["answers"], notes
-
-
-def record(directory, reply_path):
-    """Hand in answers collected in chat, or complete a paper that was closed unfinished."""
-    spec = load_spec(directory / "spec.json")
-    answers, notes = read_reply(reply_path)
-    busy = "答题页仍在等待交卷。请先停止该 serve 进程，再记录聊天中的答案。"
-    with serving_lock(directory, busy):
-        result = directory / "answers.json"
-        if result.exists():
-            previous = json.loads(result.read_text(encoding="utf-8"))
-            if not isinstance(previous, dict) or previous.get("status") != "closed":
-                raise ValueError("该试卷已交卷，不能重复记录。运行 serve 可读回原回执。")
-            # The reply only needs the answers that were missing when the page closed.
-            base_answers, base_notes = answers_from_receipt(previous)
-            answers, notes = {**base_answers, **answers}, {**base_notes, **notes}
-        write_atomic(result, json_text(receipt(spec, answers, notes)))
-        deliver(directory, spec)
-
-
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("create", help="生成 Markdown 试卷")
     new.add_argument("spec", type=Path)
     new.add_argument("--out", type=Path, required=True)
-    wait = commands.add_parser("serve", help="展示试卷并等待提交")
-    wait.add_argument("directory", type=Path)
-    wait.add_argument("--public-url", type=https_endpoint, help="转发到本服务的 HTTPS 入口")
-    wait.add_argument("--port", type=int, default=0, help="监听端口，默认自动分配")
-    wait.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
-                      help="监听地址，默认仅本机")
-    wait.add_argument("--close-grace", type=int, default=10, metavar="SECONDS",
-                      help="页面关闭后等待多少秒仍未重新打开就交卷，默认 10")
-    chat = commands.add_parser("record", help="记录在聊天中收到的答案，或补全关闭页面时未答完的试卷")
+    add_serve_options(commands.add_parser("serve", help="展示试卷并等待交卷"))
+    add_serve_options(commands.add_parser("resume", help="按上次的设置恢复等待；已交卷时读回回执"))
+    look = commands.add_parser("status", help="以 JSON 查看试卷状态、答题链接和下一步")
+    look.add_argument("directory", type=Path)
+    done = commands.add_parser("ack", help="确认已处理完成事件；重复确认返回退出码 3")
+    done.add_argument("directory", type=Path)
+    done.add_argument("--event", metavar="EVENT_ID", help="只确认这个事件，已被新事件取代时拒绝")
+    stop = commands.add_parser("cancel", help="取消试卷：结束等待，不再按本轮答案继续")
+    stop.add_argument("directory", type=Path)
+    stop.add_argument("--reason", help="取消原因，写入回执")
+    renew = commands.add_parser("revoke", help="撤销当前答题链接并换发新链接")
+    renew.add_argument("directory", type=Path)
+    many = commands.add_parser("list", help="以 JSON 列出目录下所有试卷的状态，默认 .exam-paper")
+    many.add_argument("root", type=Path, nargs="?", default=catalog.DEFAULT_ROOT)
+    keep = commands.add_parser("archive", help="把已结束试卷的正式回执复制到归档目录")
+    keep.add_argument("directory", type=Path)
+    keep.add_argument("--to", type=Path, required=True, metavar="ARCHIVE_ROOT", help="归档根目录，按 task_id 分组")
+    chat = commands.add_parser("record", help="记录在聊天中收到的答案，或补全未答完就结束的试卷")
     chat.add_argument("directory", type=Path)
     chat.add_argument("reply", type=Path, help='UTF-8 JSON：{"answers": {...}, "notes": {...}}')
-    args = parser.parse_args()
-    if args.command == "serve":
-        if not 0 <= args.port <= 65535:
-            wait.error("--port 须介于 0 和 65535")
-        if args.bind != "127.0.0.1" and args.public_url is None:
-            wait.error("监听非本机地址时须提供 --public-url")
-        if args.close_grace < 1:
-            wait.error("--close-grace 至少为 1 秒")
-    try:
-        if args.command == "create":
-            create(args.spec, args.out)
-        elif args.command == "record":
-            record(args.directory, args.reply)
+    return parser
+
+
+SERVE_KEYS = ("bind", "port", "public_url", "close_grace", "close_action", "timeout", "remind", "remind_max",
+              "link_ttl", "notify")
+
+
+def serve_options(parser, args):
+    given = {key: getattr(args, key) for key in SERVE_KEYS if getattr(args, key, None) is not None}
+    if not 0 <= given.get("port", 0) <= 65535:
+        parser.error("--port 须介于 0 和 65535")
+    if given.get("close_grace", 1) < 1:
+        parser.error("--close-grace 至少为 1 秒")
+    if given.get("remind_max", 1) < 1:
+        parser.error("--remind-max 至少为 1")
+    return given
+
+
+def stop_on_terminate():
+    """Treat SIGTERM like Ctrl-C so an interrupted wait is recorded as stopped."""
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, interrupt)
+
+
+def run(parser, args):
+    if args.command == "create":
+        lifecycle.create(args.spec, args.out)
+    elif args.command in ("serve", "resume"):
+        given = serve_options(parser, args)
+        lifecycle.paper_directory(args.directory)
+        stop_on_terminate()
+        lifecycle.serve(args.directory, given, resume=args.command == "resume", open_page=not args.no_open)
+    elif args.command == "status":
+        print(json_text(lifecycle.status(lifecycle.paper_directory(args.directory))), end="")
+    elif args.command == "ack":
+        event = lifecycle.ack(lifecycle.paper_directory(args.directory), args.event)
+        print(f"已确认完成事件 {event['event_id']}（{event['status']}）。回执：{event['answers_path']}")
+    elif args.command == "cancel":
+        lifecycle.cancel(lifecycle.paper_directory(args.directory), args.reason)
+        print("已取消试卷，不再按本轮答案继续。草稿保留在 answers.json。")
+    elif args.command == "revoke":
+        url = lifecycle.revoke(lifecycle.paper_directory(args.directory))
+        if url is None:
+            print("原答题链接已撤销。下次运行 resume 时会使用新链接。")
         else:
-            serve(args.directory, args.bind, args.port, args.public_url, args.close_grace)
+            print(f"原答题链接已撤销。新答题链接：\n{url}")
+    elif args.command == "list":
+        print(json_text(catalog.list_papers(args.root)), end="")
+    elif args.command == "archive":
+        print(catalog.archive(lifecycle.paper_directory(args.directory), args.to))
+    elif args.command == "record":
+        lifecycle.record(args.directory, args.reply)
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        run(parser, args)
     except KeyboardInterrupt:
-        print("已停止等待，可再次运行 serve 恢复。", file=sys.stderr)
+        print("已停止等待，可运行 resume 恢复。", file=sys.stderr)
         return 130
+    except AlreadyHandled as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_HANDLED
     except (OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

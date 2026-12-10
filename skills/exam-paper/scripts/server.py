@@ -1,85 +1,173 @@
-"""HTTP service that shows the answer page and records drafts and hand-ins."""
+"""The answer service: drafts, hand-ins, closing, parking, deadlines and link changes."""
 
-import argparse
 import json
-import re
-import secrets
-import socket
+import os
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from typing import Optional
+from urllib.parse import SplitResult
 
-from files import json_text, write_atomic
+from files import json_text, links_markdown, set_paper_session, write_atomic
+from handler import PAGE_ID, PaperHandler
+from links import build_url, fingerprint, new_token, session_token
 from model import receipt, validate_answers
+from opener import open_answer_page
+from session import clear_request, iso, log_event, now, read_request, read_session, update_session
 
-PAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-# Forwarders drop idle streams; a comment line every few seconds keeps the presence stream open.
-PRESENCE_PING = 15
+# How often the watcher looks for cancel and revoke requests, the deadline and reminders.
+WATCH_INTERVAL = 0.25
+# After a receipt could not be written, wait this long before the deadline tries again.
+RETRY_DELAY = 5
+
+
+@dataclass(frozen=True)
+class ServeConfig:
+    bind: str = "127.0.0.1"
+    port: int = 0
+    endpoint: Optional[SplitResult] = None
+    close_grace: int = 10
+    close_action: str = "hand-in"
+    deadline: Optional[datetime] = None
+    link_ttl: Optional[int] = None
+    link_expires_at: Optional[datetime] = None
+    remind_every: Optional[int] = None
+    remind_max: int = 3
+    notify: Optional[str] = None
+
+
+def load_draft(directory, spec):
+    draft = directory / "draft.json"
+    if not draft.exists():
+        return {}, {}, 0
+    saved = json.loads(draft.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict) or type(saved.get("revision")) is not int:
+        raise ValueError("草稿格式错误，无法恢复。")
+    # Drafts saved before notes existed have no notes key.
+    notes = saved.get("notes", {})
+    validate_answers(spec, saved.get("answers"), notes, final=False)
+    return saved["answers"], notes, saved["revision"]
 
 
 class PaperServer(ThreadingHTTPServer):
-    def __init__(self, directory, spec, bind, port, endpoint, close_grace=10):
-        self.directory = directory
-        self.spec = spec
+    # On Windows SO_REUSEADDR would let a second process bind a port that is still in use.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, directory, spec, config: ServeConfig):
+        self.directory, self.spec, self.config = directory, spec, config
         self.form_spec = {key: spec[key] for key in ("title", "context", "next", "questions") if key in spec}
         self.page = (Path(__file__).resolve().parents[1] / "assets/paper.html").read_bytes()
-        self.prefix = "/" + session_token(directory, endpoint is not None) + "/"
         self.edit_lock = threading.Lock()
-        self.close_grace = close_grace
+        self.stopping = threading.Event()
         self.close_timer = None
         # Open answer pages by page id: whether each is visible and how many presence streams it holds.
-        self.pages = {}
-        self.submitted = False
-        self.answers, self.notes, self.revision = {}, {}, 0
-        draft = directory / "draft.json"
-        if draft.exists():
-            saved = json.loads(draft.read_text(encoding="utf-8"))
-            if not isinstance(saved, dict) or type(saved.get("revision")) is not int:
-                raise ValueError("草稿格式错误，无法恢复。")
-            # Drafts saved before notes existed have no notes key.
-            notes = saved.get("notes", {})
-            validate_answers(spec, saved.get("answers"), notes, final=False)
-            self.answers, self.notes, self.revision = saved["answers"], notes, saved["revision"]
-        super().__init__((bind, port), PaperHandler)
+        # A new link starts a new generation; streams of the old link no longer count.
+        self.pages, self.generation = {}, 0
+        self.finished = self.parked = False
+        self.deadline, self.link_expires_at = config.deadline, config.link_expires_at
+        self.reminders_sent, self.next_reminder = 0, None
+        self.retry_at = None
+        self.answers, self.notes, self.revision = load_draft(directory, spec)
+        self.revoked = frozenset(read_session(directory).get("revoked_links", []))
+        token = session_token(directory)
+        super().__init__((config.bind, config.port), PaperHandler)
         local_host = f"127.0.0.1:{self.server_port}"
-        local_origin = f"http://{local_host}"
         self.hosts = {local_host}
-        self.origins = {local_origin}
-        self.prefixes = [self.prefix]
-        self.url = local_origin + self.prefix
+        self.origins = {f"http://{local_host}"}
+        if config.endpoint is not None:
+            self.hosts.add(config.endpoint.netloc)
+            self.origins.add(f"https://{config.endpoint.netloc}")
+        self.use_token(token)
+
+    @property
+    def remote(self):
+        return self.config.endpoint is not None
+
+    def use_token(self, token):
+        prefix = "/" + token + "/"
+        prefixes = [prefix]
+        endpoint = self.config.endpoint
         if endpoint is not None:
-            public_origin = f"https://{endpoint.netloc}"
-            public_prefix = endpoint.path.rstrip("/") + self.prefix
-            self.hosts.add(endpoint.netloc)
-            self.origins.add(public_origin)
+            public_prefix = endpoint.path.rstrip("/") + prefix
             # Forwarders may keep or strip their published path prefix.
-            if public_prefix != self.prefix:
-                self.prefixes.insert(0, public_prefix)
-            self.url = public_origin + public_prefix
+            if public_prefix != prefix:
+                prefixes.insert(0, public_prefix)
+        self.token, self.prefixes = token, prefixes
+        self.url = build_url(token, self.server_port, endpoint)
+
+    def link_expired(self):
+        return self.link_expires_at is not None and now() >= self.link_expires_at
+
+    def state(self):
+        with self.edit_lock:
+            return {
+                "spec": self.form_spec, "answers": self.answers, "notes": self.notes,
+                "revision": self.revision, "submitted": self.finished, "parked": self.parked,
+                "close_action": self.config.close_action,
+                "deadline": iso(self.deadline) if self.deadline else None,
+            }
+
+    def run(self):
+        if self.config.remind_every:
+            self.next_reminder = now() + timedelta(seconds=self.config.remind_every)
+        watcher = threading.Thread(target=self.watch, daemon=True)
+        watcher.start()
+        try:
+            self.serve_forever(poll_interval=0.1)
+        finally:
+            self.stopping.set()
+
+    # Opening the page
+
+    def any_page_open(self, visible_only=False):
+        with self.edit_lock:
+            return any(state["streams"] and (state["visible"] or not visible_only) for state in self.pages.values())
+
+    def schedule_open(self, delay):
+        """Open the answer page once; after a restart give a page left open time to reconnect."""
+        def attempt():
+            if delay and self.any_page_open():
+                log_event(self.directory, "OPEN_SKIPPED", "已有答题页重新连接，未再打开新页面")
+                return
+            reason = open_answer_page(self.url)
+            if reason is None:
+                log_event(self.directory, "PAGE_OPENED")
+                print("已在浏览器中打开答题页。", file=sys.stderr, flush=True)
+            else:
+                log_event(self.directory, "OPEN_FAILED", reason, level="error")
+                print(f"未能自动打开答题页（{reason}），请手动打开上面的链接。", file=sys.stderr, flush=True)
+        timer = threading.Timer(delay, attempt)
+        timer.daemon = True
+        timer.start()
+
+    # Answers
 
     def record(self, data, kind):
-        """Handle a draft, submit or leave request. Callers hold edit_lock."""
+        """Handle a draft, submit, leave or park request. Callers hold edit_lock."""
         if not isinstance(data, dict) or type(data.get("revision")) is not int:
             raise ValueError("提交时需要提供整数版本号 revision。")
-        if self.submitted:
-            return 409, {"error": "试卷已经提交。"}
+        if self.finished:
+            return 409, {"error": "试卷已经交卷或结束。"}
         answers, notes = data.get("answers"), data.get("notes", {})
         validate_answers(self.spec, answers, notes, final=kind == "submit")
         if kind == "leave":
             # An in-flight draft may already own this revision; keep the newer answers then.
             if data["revision"] == self.revision:
                 self.save_draft(answers, notes)
-            self.schedule_close()
+            if self.closes_on_leave():
+                self.schedule_close()
             return 200, {"revision": self.revision}
         if data["revision"] != self.revision:
             return 409, {"error": "草稿已在另一页面更新，请刷新后复核。"}
         if kind == "submit":
-            write_atomic(self.directory / "answers.json", json_text(receipt(self.spec, answers, notes)))
-            self.revision, self.answers, self.notes, self.submitted = self.revision + 1, answers, notes, True
-        else:
-            self.save_draft(answers, notes)
+            self.finish("submitted", answers, notes)
+            return 200, {"revision": self.revision}
+        self.save_draft(answers, notes)
+        if kind == "park":
+            self.park()
         return 200, {"revision": self.revision}
 
     def save_draft(self, answers, notes):
@@ -88,19 +176,60 @@ class PaperServer(ThreadingHTTPServer):
         write_atomic(self.directory / "draft.json", json_text(draft))
         self.revision, self.answers, self.notes = revision, answers, notes
 
+    def finish(self, status, answers, notes, reason=None):
+        """Write the final receipt. Callers hold edit_lock; write errors propagate."""
+        result = receipt(self.spec, answers, notes, status=status, reason=reason)
+        write_atomic(self.directory / "answers.json", json_text(result))
+        self.revision, self.answers, self.notes, self.finished = self.revision + 1, answers, notes, True
+        self.cancel_close()
+
+    def finish_quietly(self, status, reason=None):
+        """Finish with the saved answers. Callers hold edit_lock. Returns whether a receipt was written."""
+        if self.finished:
+            return False
+        try:
+            self.finish(status, self.answers, self.notes, reason)
+        except (OSError, ValueError) as exc:
+            self.retry_at = now() + timedelta(seconds=RETRY_DELAY)
+            log_event(self.directory, "RECEIPT_FAILED", str(exc), level="error", status=status)
+            print(f"未能写入回执（{status}），继续等待：{exc}", file=sys.stderr, flush=True)
+            return False
+        threading.Thread(target=self.shutdown, daemon=True).start()
+        return True
+
+    def end(self, status, reason=None):
+        """Finish without a hand-in from the page (expired or cancelled), then stop serving."""
+        with self.edit_lock:
+            return self.finish_quietly(status, reason)
+
+    # Leaving, parking and returning
+
+    def closes_on_leave(self):
+        return self.config.close_action == "hand-in" and not self.parked
+
+    def park(self):
+        """The user saved and stepped away; keep waiting without a close countdown. Callers hold edit_lock."""
+        self.parked = True
+        self.cancel_close()
+        update_session(self.directory, parked_at=iso(now()))
+        log_event(self.directory, "PAPER_PARKED", revision=self.revision)
+
     def page_connected(self, page, visible):
         with self.edit_lock:
             state = self.pages.setdefault(page, {"visible": visible, "streams": 0})
             state["streams"] += 1
             self.cancel_close()
+            return self.generation
 
-    def page_disconnected(self, page):
+    def page_disconnected(self, page, generation):
         """A visible page whose stream drops was closed, even if it never sent leave."""
         with self.edit_lock:
-            state = self.pages[page]
+            state = self.pages.get(page)
+            if state is None or generation != self.generation:
+                return
             state["streams"] -= 1
             still_open = any(other["streams"] for other in self.pages.values())
-            if state["visible"] and not still_open and not self.submitted:
+            if state["visible"] and not still_open and not self.finished and self.closes_on_leave():
                 self.schedule_close()
 
     def presence(self, data):
@@ -116,9 +245,13 @@ class PaperServer(ThreadingHTTPServer):
         return 200, {}
 
     def touch(self):
-        """The page was read again, so cancel a pending close."""
+        """The page was read again: cancel a pending close and end a park."""
         with self.edit_lock:
             self.cancel_close()
+            if self.parked and not self.finished:
+                self.parked = False
+                update_session(self.directory, parked_at=None)
+                log_event(self.directory, "PAGE_RETURNED")
 
     def cancel_close(self):
         if self.close_timer is not None:
@@ -127,183 +260,94 @@ class PaperServer(ThreadingHTTPServer):
 
     def schedule_close(self):
         self.cancel_close()
-        timer = threading.Timer(self.close_grace, lambda: self.close_after_leave(timer))
+        timer = threading.Timer(self.config.close_grace, lambda: self.close_after_leave(timer))
         timer.daemon = True
         self.close_timer = timer
         timer.start()
 
     def close_after_leave(self, timer):
+        # One lock hold, so a page that reconnects meanwhile either cancels the timer or comes too late.
         with self.edit_lock:
             # A newer request may have cancelled or replaced this countdown.
-            if self.submitted or self.close_timer is not timer:
+            if self.finished or self.close_timer is not timer:
                 return
             self.close_timer = None
-            closed = receipt(self.spec, self.answers, self.notes, status="closed")
+            self.finish_quietly("closed")
+
+    # Watcher: requests from the CLI, the deadline and reminders
+
+    def watch(self):
+        while not self.stopping.wait(WATCH_INTERVAL):
             try:
-                write_atomic(self.directory / "answers.json", json_text(closed))
-            except OSError as exc:
-                print(f"页面已关闭，但未能写入回执，继续等待：{exc}", file=sys.stderr, flush=True)
-                return
-            self.submitted = True
-        self.shutdown()
+                self.tick()
+            except Exception as exc:  # noqa: BLE001 - keep watching; the failure is logged
+                log_event(self.directory, "WATCH_FAILED", repr(exc), level="error")
+                print(f"答题服务的后台检查出错：{exc}", file=sys.stderr, flush=True)
 
-
-class PaperHandler(BaseHTTPRequestHandler):
-    def log_message(self, *_args):
-        # Keep the session URL out of HTTP access logs.
-        pass
-
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(30)
-
-    def respond(self, status, value, mime="application/json; charset=utf-8"):
-        body = value if isinstance(value, bytes) else json_text(value).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(body)
-        self.wfile.flush()
-
-    def route(self):
-        if self.headers.get("Host", "").lower() in self.server.hosts:
-            for prefix in self.server.prefixes:
-                if self.path.startswith(prefix):
-                    return self.path[len(prefix):]
-        self.respond(404, {"error": "无效的试卷地址。"})
-        return None
-
-    def do_GET(self):
-        route = self.route()
-        if route is None:
+    def tick(self):
+        if self.finished:
             return
-        # Opening, reloading or restoring the page reads it again, so it is not closed.
-        # A late draft from the closing page is a POST and must not cancel the countdown.
-        self.server.touch()
-        route, _, query = route.partition("?")
-        if route == "":
-            self.respond(200, self.server.page, "text/html; charset=utf-8")
-        elif route == "presence":
-            self.stream_presence(parse_qs(query))
-        elif route == "state":
-            with self.server.edit_lock:
-                state = {
-                    "spec": self.server.form_spec,
-                    "answers": self.server.answers,
-                    "notes": self.server.notes,
-                    "revision": self.server.revision,
-                    "submitted": self.server.submitted,
-                }
-            self.respond(200, state)
-        else:
-            self.respond(404, {"error": "找不到该资源。"})
-
-    def stream_presence(self, query):
-        page = query.get("page", [""])[0]
-        if not PAGE_ID.fullmatch(page):
-            self.respond(400, {"error": "缺少页面标识。"})
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-        self.wfile.write(b"retry: 2000\n: open\n\n")
-        self.wfile.flush()
-        self.server.page_connected(page, query.get("visible", ["1"])[0] != "0")
-        try:
-            self.wait_for_disconnect()
-        finally:
-            self.server.page_disconnected(page)
-
-    def wait_for_disconnect(self):
-        self.connection.settimeout(PRESENCE_PING)
-        while True:
+        cancel = read_request(self.directory, "cancel")
+        if cancel is not None:
+            # The CLI reads the receipt afterwards, so it reports what really happened.
             try:
-                # The page never sends more on this connection; an empty read means it went away.
-                if not self.connection.recv(1):
-                    return
-            except socket.timeout:
-                try:
-                    self.wfile.write(b": ping\n\n")
-                    self.wfile.flush()
-                except OSError:
-                    return
-            except OSError:
+                if self.end("cancelled", cancel.get("reason")):
+                    log_event(self.directory, "PAPER_CANCELLED")
+            finally:
+                clear_request(self.directory, "cancel")
+            return
+        if read_request(self.directory, "revoke") is not None:
+            try:
+                self.rotate_link()
+            finally:
+                clear_request(self.directory, "revoke")
+        waiting_to_retry = self.retry_at is not None and now() < self.retry_at
+        if self.deadline is not None and now() >= self.deadline and not waiting_to_retry:
+            if self.end("expired"):
+                log_event(self.directory, "PAPER_EXPIRED")
+            return
+        if self.next_reminder is not None and now() >= self.next_reminder:
+            self.remind()
+
+    def rotate_link(self):
+        """Revoke the current link and serve the paper under a new one."""
+        with self.edit_lock:
+            if self.finished:
                 return
+            revoked = self.revoked | {fingerprint(self.token)}
+            expires = now() + timedelta(seconds=self.config.link_ttl) if self.config.link_ttl else self.link_expires_at
+            # Record the revocation before the new token exists; the current link keeps working until the swap.
+            update_session(self.directory, revoked_links=sorted(revoked), link_expires_at=iso(expires) if expires else None)
+            token = new_token(self.directory)
+            self.revoked, self.link_expires_at = revoked, expires
+            self.use_token(token)
+            self.pages, self.generation = {}, self.generation + 1
+            self.cancel_close()
+        if not self.remote:
+            try:
+                set_paper_session(self.directory, links_markdown(("打开本轮答题页", self.url)))
+            except (OSError, UnicodeError) as exc:
+                log_event(self.directory, "PAPER_MD_FAILED", str(exc), level="error")
+        log_event(self.directory, "LINK_REVOKED")
+        print(f"原答题链接已撤销，新链接：\n{self.url}", file=sys.stderr, flush=True)
 
-    def do_POST(self):
-        route = self.route()
-        if route is None:
+    def remind(self):
+        every = timedelta(seconds=self.config.remind_every)
+        self.next_reminder = now() + every
+        if self.any_page_open(visible_only=True):
+            # The user is on the page right now; a reminder would only interrupt.
             return
-        if route not in ("draft", "submit", "leave", "presence"):
-            self.respond(404, {"error": "找不到该操作。"})
-            return
-        origin = self.headers.get("Origin")
-        if origin is not None and origin not in self.server.origins:
-            self.respond(403, {"error": "请从本机试卷页面提交。"})
-            return
-        if self.headers.get_content_type() != "application/json":
-            self.respond(415, {"error": "提交内容需要使用 application/json。"})
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 8 * 1024 * 1024:
-                self.respond(413, {"error": "请求需要携带有效的正文，最大 8 MiB。"})
-                return
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
-            if route == "presence":
-                status, result = self.server.presence(data)
-            else:
-                with self.server.edit_lock:
-                    status, result = self.server.record(data, route)
-        except (ValueError, RecursionError) as exc:
-            self.respond(400, {"error": str(exc)})
-            return
-        except OSError:
-            self.respond(500, {"error": "保存失败，请检查试卷目录的写入权限和可用空间。"})
-            return
-        try:
-            self.respond(status, result)
-        finally:
-            if status == 200 and route == "submit":
-                self.server.shutdown()
-
-
-def https_endpoint(value):
-    try:
-        endpoint = urlsplit(value)
-        if not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", endpoint.netloc):
-            raise ValueError
-        if endpoint.scheme != "https" or endpoint.port == 0 or re.search(r"[\s?#]", value):
-            raise ValueError
-        if re.search(r"[^A-Za-z0-9._~/-]|//", endpoint.path) or any(
-            part in {".", ".."} for part in endpoint.path.split("/")
-        ):
-            raise ValueError
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("请提供 HTTPS 入口，可带路径前缀，例如 https://papers.example.com/agent。") from exc
-    host = endpoint.netloc.lower()
-    if endpoint.port == 443:
-        host = host.rsplit(":", 1)[0]
-    elif endpoint.port is not None:
-        host = f'{host.rsplit(":", 1)[0]}:{endpoint.port}'
-    return urlsplit(f"https://{host}{endpoint.path}")
-
-
-def session_token(directory, persistent):
-    token = secrets.token_urlsafe(24)
-    if not persistent:
-        return token
-    path = directory / ".remote-token"
-    if path.exists():
-        saved = path.read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", saved):
-            raise ValueError("远程答题链接标识无法恢复。")
-        return saved
-    write_atomic(path, token + "\n")
-    return token
+        self.reminders_sent += 1
+        if self.reminders_sent >= self.config.remind_max:
+            self.next_reminder = None
+        due = f"，截止 {iso(self.deadline)}" if self.deadline else ""
+        print(f"提醒（第 {self.reminders_sent} 次）：试卷仍在等待作答{due}。答题链接：{self.url}",
+              file=sys.stderr, flush=True)
+        log_event(self.directory, "REMINDER_SENT", count=self.reminders_sent)
+        if self.config.notify:
+            from notify import run_hook_later
+            event = {"type": "paper.reminder", "paper_id": read_session(self.directory).get("paper_id"),
+                     "count": self.reminders_sent, "remind_max": self.config.remind_max,
+                     "deadline": iso(self.deadline) if self.deadline else None, "parked": self.parked,
+                     "url": self.url, "time": iso(now())}
+            run_hook_later(self.directory, self.config.notify, event, secret=self.token)

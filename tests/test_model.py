@@ -9,7 +9,9 @@ SKILL = Path(__file__).resolve().parents[1] / "skills" / "exam-paper"
 sys.path.insert(0, str(SKILL / "scripts"))
 
 from model import (  # noqa: E402
+    MAX_QUESTIONS,
     answers_from_receipt,
+    check_limits,
     check_weights,
     load_spec,
     receipt,
@@ -196,6 +198,62 @@ class AnswersAndReceipts(unittest.TestCase):
         self.assertEqual(answers_from_receipt(closed), (answers, notes))
         with self.assertRaises(ValueError):
             answers_from_receipt({"decisions": "broken"})
+
+
+class Limits(unittest.TestCase):
+    def problems(self, change):
+        spec = example()
+        change(spec)
+        with self.assertRaises(ValueError) as caught:
+            check_limits(validate_spec(spec))
+        return str(caught.exception)
+
+    def test_example_is_within_limits(self):
+        check_limits(load_spec(EXAMPLE))
+
+    def test_question_count(self):
+        def many(spec):
+            template = question(spec, "acceptance")
+            spec["questions"] = [{**template, "id": f"q{i}"} for i in range(MAX_QUESTIONS + 1)]
+        self.assertIn(f"最多 {MAX_QUESTIONS} 题，当前 {MAX_QUESTIONS + 1} 题", self.problems(many))
+
+    def test_every_long_field_is_named_at_once(self):
+        def long(spec):
+            spec["title"] = "卷" * 121
+            question(spec, "cutover")["prompt"] = "问" * 301
+            question(spec, "scope")["options"][0]["label"] = "项" * 201
+        message = self.problems(long)
+        for part in ("title 最多 120 字，当前 121 字", "cutover.prompt 最多 300 字，当前 301 字",
+                     "scope.options[1].label 最多 200 字"):
+            self.assertIn(part, message)
+
+    def test_long_identifiers_are_invalid(self):
+        spec = example()
+        question(spec, "budget")["id"] = "b" * 65
+        with self.assertRaises(ValueError):
+            validate_spec(spec)
+
+    def test_answer_lengths(self):
+        spec = validate_spec(example())
+        validate_answers(spec, {"budget": "5" * 500, "acceptance": "字" * 20000}, {"cutover": "注" * 4000}, final=False)
+        cases = [({"budget": "5" * 501}, {}, "budget"), ({"acceptance": "字" * 20001}, {}, "acceptance"),
+                 ({}, {"cutover": "注" * 4001}, "cutover")]
+        for answers, notes, field in cases:
+            with self.subTest(field=field), self.assertRaises(ValueError) as caught:
+                validate_answers(spec, answers, notes, final=False)
+            self.assertIn(field, str(caught.exception))
+            self.assertIn("最多", str(caught.exception))
+
+    def test_oversized_spec_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "big.json"
+            spec = example()
+            spec["context"] = "x" * (1024 * 1024)
+            path.write_text(json.dumps(spec), encoding="utf-8")
+            with self.assertRaises(ValueError) as caught:
+                load_spec(path)
+            self.assertIn("1 MiB", str(caught.exception))
 
 
 if __name__ == "__main__":
