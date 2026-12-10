@@ -1,78 +1,17 @@
 """End-to-end tests: run the CLI and talk to the answer service over HTTP."""
 
 import json
-import os
 import socket
 import subprocess
-import sys
-import tempfile
-import threading
 import time
 import unittest
-from pathlib import Path
-from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
-SKILL = Path(__file__).resolve().parents[1] / "skills" / "exam-paper"
-EXAMPLE = SKILL / "references" / "example.json"
-CLI = [sys.executable, "-B", str(SKILL / "scripts" / "paper.py")]
-UTF8 = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-REQUIRED = {"cutover": "parallel", "scope": ["posts"]}
+from support import CLI, EXAMPLE, REQUIRED, UTF8, PaperCase
 
 
-class PaperRoundTrip(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.directory = Path(tmp.name) / "round"
-        self.create = [*CLI, "create", str(EXAMPLE), "--out", str(self.directory)]
-        subprocess.run(self.create, check=True, capture_output=True)
-        self.serve = [*CLI, "serve", str(self.directory)]
-        self.reply = Path(tmp.name) / "reply.json"
-
-    def launch(self, *options, expected_url="http://127.0.0.1:"):
-        proc = subprocess.Popen([*self.serve, *options], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                encoding="utf-8", env=UTF8)
-        self.addCleanup(self.close, proc)
-        # Limit the full test even if the waiter never advertises its URL.
-        deadline = threading.Timer(20, proc.kill)
-        deadline.start()
-        self.addCleanup(deadline.cancel)
-        self.url = proc.stderr.readline().strip()
-        self.assertTrue(self.url.startswith(expected_url), self.url)
-        return proc
-
-    @staticmethod
-    def close(proc):
-        if proc.poll() is None:
-            proc.terminate()
-        proc.communicate(timeout=5)
-
-    @staticmethod
-    def request(url, headers=None, body=None):
-        req = Request(url, data=body, headers=headers or {})
-        try:
-            response = urlopen(req, timeout=5)
-        except HTTPError as exc:
-            response = exc
-        with response:
-            return response.status, json.load(response)
-
-    def post(self, route, revision, answers, notes=None):
-        payload = {"revision": revision, "answers": answers}
-        if notes is not None:
-            payload["notes"] = notes
-        return self.request(self.url + route, {"Content-Type": "application/json"}, json.dumps(payload).encode())
-
-    def record(self, reply):
-        self.reply.write_text(json.dumps(reply, ensure_ascii=False), encoding="utf-8")
-        return subprocess.run([*CLI, "record", str(self.directory), str(self.reply)], check=False,
-                              capture_output=True, encoding="utf-8", timeout=5, env=UTF8)
-
-    def read(self, name):
-        return (self.directory / name).read_text(encoding="utf-8")
-
+class PaperRoundTrip(PaperCase):
     def test_draft_restart_and_delivery(self):
         proc = self.launch()
         self.assertIn(f"[打开本轮答题页]({self.url})", self.read("paper.md"))
@@ -169,20 +108,6 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(completed["decisions"][0]["answer"], "parallel")
         self.assertIn("用户已提交试卷", self.read("handoff.md"))
         self.assertNotEqual(self.record({"answers": {"acceptance": "抽查 20 篇"}}).returncode, 0)
-
-    def open_presence(self, page, visible):
-        parts = urlsplit(self.url)
-        sock = socket.create_connection((parts.hostname, parts.port), timeout=5)
-        self.addCleanup(sock.close)
-        target = f"{parts.path}presence?page={page}&visible={int(visible)}"
-        sock.sendall(f"GET {target} HTTP/1.1\r\nHost: {parts.netloc}\r\n\r\n".encode())
-        received = b""
-        while b": open" not in received:
-            chunk = sock.recv(1024)
-            self.assertTrue(chunk, received)
-            received += chunk
-        self.assertIn(b"text/event-stream", received)
-        return sock
 
     def test_a_vanished_visible_page_closes_the_paper(self):
         proc = self.launch("--close-grace", "1")
@@ -303,6 +228,16 @@ class PaperRoundTrip(unittest.TestCase):
         self.assertEqual(resumed.returncode, 0, errors)
         self.assertEqual(json.loads(output)["decisions"][2]["answer"], answers["acceptance"])
         self.assertIn("> 用户在手机交卷。\n> Agent 继续开发。", self.read("handoff.md"))
+
+    def test_oversized_answers_are_refused_by_field(self):
+        self.launch()
+        status, body = self.post("draft", 0, {"acceptance": "字" * 20001})
+        self.assertEqual(status, 400)
+        self.assertIn("acceptance 的回答最多 20000 字", body["error"])
+        status, body = self.post("draft", 0, {}, {"cutover": "注" * 4001})
+        self.assertEqual(status, 400)
+        self.assertIn("cutover 的补充说明最多 4000 字", body["error"])
+        self.assertEqual(self.post("draft", 0, {"acceptance": "字" * 20000})[0], 200)
 
 
 if __name__ == "__main__":

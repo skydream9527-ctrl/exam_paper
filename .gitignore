@@ -1,7 +1,13 @@
-# exam-paper runtime files: lock, draft answers and the remote link credential
+# exam-paper runtime files: lock, draft answers, the answer link credential, requests and logs
 .serve.lock
+.session-token
 .remote-token
+.request-*
 draft.json
+run.log*
+
+# Built skill archive
+/dist/
 
 # Output of the README demo
 /demo-paper/

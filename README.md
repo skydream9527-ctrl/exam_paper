@@ -27,20 +27,42 @@
 
 1. **筛题**：Agent 先查需求、代码和你之前的答复，只把需要你判断、而且会改变下一步工作的事项出成题。只有一个简单问题时直接在聊天里问。
 2. **定分、选题型**：Agent 按影响面、返工成本、依赖关系和分歧大小给每个决定打分，再按答案的形状选题型：几选一用单选，圈范围用多选，要一个值用填空，要规则或标准才用简答。
-3. **出卷**：Agent 写一份题目定义，生成 Markdown 卷面 `paper.md`，并在后台启动答题页。分值合计不是 100、没有从高到低排列或最高分不止一题时，生成会被拒绝。
-4. **答题**：打开 Agent 发来的链接作答。草稿自动保存，顶部显示"已答几题 · 已覆盖多少分"。
+3. **出卷**：Agent 写一份题目定义，生成 Markdown 卷面 `paper.md`，并在后台启动答题页。分值合计不是 100、没有从高到低排列、最高分不止一题或内容超长时，生成会被拒绝。
+4. **答题**：答题页会自动在浏览器里打开（宿主有内置面板时在面板里打开），不用复制链接。草稿自动保存，顶部显示"已答几题 · 已覆盖多少分"。
 5. **交卷**，三种方式都可以：
    - 点页面底部的「提交试卷」；
    - 直接关闭页面，10 秒内没有重新打开就算交卷，没答完的必答题由 Agent 在聊天里追问；
    - 不方便打开页面时，按题号在聊天里回复，例如"1B 2AC"。
-6. **继续**：Agent 收到回执，先用两三句话复述"根据你的答卷，我将……"，再按分值从高到低落实。试卷目录同时生成 `handoff.md`，换一个聊天也能接着做。
+
+   想分几次答完，点「暂存并关闭」：草稿保存，试卷不交，之后用同一个链接回来接着答。
+6. **继续**：后台答题服务结束时，宿主唤醒 Agent，你不用再发"继续"。Agent 先确认完成事件（同一份答卷只续作一次），用两三句话复述"根据你的答卷，我将……"，再按分值从高到低落实。试卷目录同时生成 `handoff.md`，换一个聊天也能接着做。
+
+答题服务中断、电脑重启也不怕：Agent 运行 `resume` 恢复等待，原链接和草稿都还在。试卷可以设截止时间和提醒，也可以取消；到期或取消都不会被当作你已确认。
+
+| 宿主 | 交卷后自动继续 |
+| --- | --- |
+| Claude Code | 支持：后台命令结束时唤醒 Agent |
+| Codex | Agent 保持答题进程并读取它的输出 |
+| 其他宿主 | 宿主能在后台命令结束时发起新回合，或提供回调命令（`--notify`）时支持；都不支持时，交卷后回到聊天说一声 |
 
 ## 安装
 
-把 [skills/exam-paper](skills/exam-paper) 整个目录复制到 Agent 的技能目录：
+用仓库里的安装工具把 [skills/exam-paper](skills/exam-paper) 安装到 Agent 的技能目录：
+
+```sh
+python3 tools/package_skill.py install ~/.claude/skills/exam-paper
+```
 
 - Claude Code：`~/.claude/skills/exam-paper`，或项目内的 `.claude/skills/exam-paper`
 - Codex：`~/.codex/skills/exam-paper`
+- 其他宿主：安装到它的技能目录，例如 `.trae/skills/exam-paper`
+
+安装时会记录文件清单。已安装的副本被直接改过、改动还没合并回源码时，安装会停下并列出这些文件，避免覆盖；确认可以丢弃再加 `--force`。`check` 比对已安装副本和源码，`build` 生成可复现的 `dist/exam-paper.zip`：
+
+```sh
+python3 tools/package_skill.py check ~/.claude/skills/exam-paper
+python3 tools/package_skill.py build
+```
 
 在新会话里试试：
 
@@ -57,7 +79,14 @@ python3 skills/exam-paper/scripts/paper.py create skills/exam-paper/references/e
 python3 skills/exam-paper/scripts/paper.py serve ./demo-paper
 ```
 
-打开终端显示的本机地址作答，点「提交试卷」或关闭页面。终端随后打印回执，`demo-paper` 目录里会有 `answers.json` 和 `handoff.md`。等待中断时，对同一目录重新运行 `serve` 即可恢复草稿。
+答题页会自动在浏览器中打开（加 `--no-open` 则只打印地址）。作答后点「提交试卷」或关闭页面，终端随后打印回执，`demo-paper` 目录里会有 `answers.json`、`handoff.md` 和完成事件 `event.json`。
+
+等待中断时运行 `resume` 恢复，链接和草稿不变；`status` 随时查看状态；全部命令见 [命令参考](skills/exam-paper/references/commands.md)。
+
+```sh
+python3 skills/exam-paper/scripts/paper.py resume ./demo-paper
+python3 skills/exam-paper/scripts/paper.py status ./demo-paper
+```
 
 在聊天里收到的答案，用 `record` 记录成同样的回执。记录前要先停止这一轮的 `serve`：
 
@@ -78,7 +107,8 @@ python3 skills/exam-paper/scripts/paper.py serve ./demo-paper --port 8765 --publ
 - 入口可以用宿主的端口转发或已有的反向代理。转发时保留公开的 `Host`，或把它设为 `127.0.0.1:8765`；路径前缀可以保留也可以去掉；浏览器发送的 `Origin` 要原样转发。
 - 默认只监听回环地址。平台转发器必须从容器外连入时，在隔离环境里加 `--bind 0.0.0.0`。
 - 完整链接本身就授予答题权限，Agent 只私发给你。`paper.md` 只注明链接已单独发送，可以放心分享。
-- Agent 进程中断后，用同一目录和入口重新启动，原链接继续有效，草稿也会恢复。
+- Agent 进程中断后运行 `resume`，原链接继续有效，草稿也会恢复。
+- 链接可以设有效期（`--link-ttl 1d`）；泄露或过期时运行 `revoke` 换发新链接，旧链接立即失效。
 
 ## 开发
 

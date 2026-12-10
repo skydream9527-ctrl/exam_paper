@@ -45,7 +45,8 @@ def rules(questions):
         if any(q.get("allow_other") for q in choices):
             note += "选项都不合适时，选「其他」并写明想法。"
         items.append(note)
-    items.append("在答题页点「提交试卷」或直接关闭页面都会交卷。也可以按题号在聊天中回复，例如「1B 2AC」。")
+    items.append("在答题页点「提交试卷」交卷，直接关闭页面默认也会交卷；想稍后再答，点「暂存并关闭」。"
+                 "也可以按题号在聊天中回复，例如「1B 2AC」。")
     return [f"{number}. {text}" for number, text in enumerate(items, 1)]
 
 
@@ -102,11 +103,15 @@ def hand_in_summary(result):
         "answered": sum(row["weight"] for row in rows if row["answer"] is not None),
     }
     covered = f'已覆盖 {score["answered"]}/{score["total"]} 分'
-    if result.get("status", "submitted") == "submitted":
+    state = result.get("status", "submitted")
+    if state == "submitted":
         return f"用户已提交试卷，{covered}。"
+    if state == "cancelled":
+        return f"本轮试卷已取消，不要按其中的答案继续原任务。取消时的草稿{covered}。"
     missing = len(result.get("missing", []))
     rest = f"还有 {missing} 道必答题未作答" if missing else "必答题均已作答"
-    return f"用户直接关闭了答题页，{covered}，{rest}。"
+    how = "试卷到截止时间仍未提交" if state == "expired" else "用户直接关闭了答题页"
+    return f"{how}，{covered}，{rest}。"
 
 
 def decision_markdown(row):
@@ -125,7 +130,15 @@ def decision_markdown(row):
     return lines
 
 
-def render_handoff(spec, result) -> str:
+def continuation(event_id):
+    if event_id is None:
+        return []
+    return ["## 续作提示", "",
+            f"完成事件 `{event_id}`。续作前在试卷目录运行 `paper.py ack`；"
+            "提示已确认过时，说明已有回合接手，不要重复执行后续任务。", ""]
+
+
+def render_handoff(spec, result, event_id=None) -> str:
     lines = [f'# 交接 · {md(result["title"])}', "", "## 原任务", "",
              *(md(line) for line in spec.get("task", result["context"]).splitlines()), ""]
     if "task" in spec and spec["task"] != result["context"]:
@@ -141,5 +154,5 @@ def render_handoff(spec, result) -> str:
     lines += [f'- {row["id"]} · {md(row["prompt"])}{"（必答）" if row["required"] else ""}' for row in pending]
     if not pending:
         lines.append("本轮题目均已作答。")
-    lines += ["", "[本轮卷面](paper.md) · [完整回执](answers.json)", ""]
+    lines += ["", *continuation(event_id), "[本轮卷面](paper.md) · [完整回执](answers.json)", ""]
     return "\n".join(lines)

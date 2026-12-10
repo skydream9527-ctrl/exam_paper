@@ -76,8 +76,9 @@
     button:disabled { opacity: .6; cursor: default; }
     .link-button { min-height: 0; margin-top: .6em; padding: .2rem 0; border: 0; background: none; color: var(--green); text-decoration: underline; font-size: .9rem; }
     .link-button:hover { background: none; }
-    #done { margin-top: 1.4rem; padding: 1rem 1.2rem; border-left: 3px solid var(--green); background: var(--pale); }
-    #done h2 { font: 700 1.4rem var(--serif); margin: 0; }
+    #done, #parked { margin-top: 1.4rem; padding: 1rem 1.2rem; border-left: 3px solid var(--green); background: var(--pale); }
+    #parked { border-left-color: #b08a2e; background: #fbf7ea; }
+    #done h2, #parked h2 { font: 700 1.4rem var(--serif); margin: 0; }
     .recap { margin: .8rem 0 0; padding-left: 1.4em; }
     .recap li { margin: .5em 0; }
     .recap span { display: block; }
@@ -111,8 +112,8 @@
       </section>
       <div id="questions"></div>
       <footer>
-        <p class="foot-note" id="help">草稿会自动保存。点「提交试卷」或直接关闭本页，都会把答卷交给 Agent。</p>
-        <div class="actions" id="controls"><button type="submit">提交试卷</button></div>
+        <p class="foot-note" id="help"></p>
+        <div class="actions" id="controls"><button type="submit">提交试卷</button><button type="button" id="park">暂存并关闭</button></div>
       </footer>
     </form>
     <p id="message" role="alert"></p>
@@ -120,6 +121,10 @@
     <section id="done" role="status" tabindex="-1" hidden>
       <h2>已交卷</h2><p>Agent 已收到你的答卷，会接着工作。你可以关闭此页。</p>
       <ol class="recap" id="recap"></ol>
+    </section>
+    <section id="parked" role="status" tabindex="-1" hidden>
+      <h2>已暂存</h2><p>答案已保存，试卷还没有交给 Agent。你可以关闭此页，之后用同一个链接回来继续作答。</p>
+      <button type="button" id="back">继续作答</button>
     </section>
   </main>
 <script>
@@ -132,8 +137,8 @@ const OTHER_OPTION = {id: OTHER, label: "其他", detail: "选项都不合适时
 const DEFAULT_NEXT = "Agent 按你的答案继续当前任务";
 const groups = new Map();
 const noteBoxes = new Map();
-let spec, revision, answers, notes, savedVersion, editVersion;
-let write = null, timer = null, conflict = false, submitting = false, submitted = false;
+let spec, revision, answers, notes, savedVersion, editVersion, closeAction = "hand-in", deadline = null;
+let write = null, timer = null, conflict = false, submitting = false, submitted = false, parked = false;
 // Identifies this tab to the service; the presence stream below tells it when the tab is gone.
 const pageId = Math.random().toString(36).slice(2) + Date.now().toString(36);
 let presence = null;
@@ -181,7 +186,14 @@ function retryButton(text, action) {
 }
 
 function writeFailure(error) {
-  if (error.status === 409) {
+  if (error.status === 410) {
+    // The link expired or was revoked; only a new link from the agent can save again.
+    conflict = true;
+    byId("message").textContent = error.message;
+    byId("save").textContent = "链接已失效";
+    lock(true);
+    byId("retry").hidden = true;
+  } else if (error.status === 409) {
     conflict = true;
     byId("message").textContent = "此试卷已在其他页面更新。请先复制需要保留的答案，再重新载入。";
     byId("save").textContent = "版本有冲突";
@@ -286,7 +298,12 @@ function showIntro() {
   if (choices.length) {
     rules.push("选择题可以附补充说明。" + (choices.some(q => q.allow_other) ? "选项都不合适时，选「其他」并写明想法。" : ""));
   }
-  rules.push("点下方「提交试卷」或直接关闭本页，都会交卷。");
+  rules.push(closeAction === "park"
+    ? "答完点「提交试卷」交卷。直接关闭本页或点「暂存并关闭」只保存草稿，之后可用同一链接回来继续。"
+    : "答完点「提交试卷」交卷。直接关闭本页也会按已填内容交卷，没答完的必答题 Agent 会在聊天里追问；想稍后再答，请点「暂存并关闭」。");
+  if (deadline) {
+    rules.push("本卷截止于 " + when(deadline) + "。到时仍未提交，Agent 会按已填内容收卷，但不会当作你已确认。");
+  }
   byId("rules").replaceChildren(...rules.map(text => element("li", text)));
   byId("context").textContent = spec.context;
   const highest = Math.max(...spec.questions.map(q => q.weight));
@@ -303,6 +320,10 @@ function showIntro() {
     item.append(link);
     return item;
   }));
+}
+
+function when(iso) {
+  return new Date(iso).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
 }
 
 function suggestion(q) {
@@ -332,6 +353,7 @@ function noteBlock(q, number) {
   wrap.hidden = true;
   const label = element("span", undefined, "note-label");
   const area = element("textarea");
+  area.maxLength = 4000;
   area.setAttribute("aria-label", "第 " + number + " 题的补充说明");
   area.value = notes[q.id] || "";
   area.addEventListener("input", () => noted(q, area.value));
@@ -375,6 +397,7 @@ function writtenAnswer(q, number) {
   const label = "第 " + number + " 题的回答";
   if (q.type === "text") {
     const area = element("textarea");
+    area.maxLength = 20000;
     area.setAttribute("aria-label", label);
     area.value = answers[q.id] || "";
     area.addEventListener("input", () => edited(q, area.value));
@@ -384,6 +407,7 @@ function writtenAnswer(q, number) {
   const line = element("label", undefined, "blank");
   const input = element("input");
   input.type = "text";
+  input.maxLength = 500;
   input.setAttribute("aria-label", q.unit ? label + "（单位：" + q.unit + "）" : label);
   input.value = answers[q.id] || "";
   input.addEventListener("input", () => edited(q, input.value));
@@ -453,12 +477,16 @@ function reportVisibility() {
   request("presence", {page: pageId, visible: !document.hidden}, true).catch(() => {});
 }
 
-function done() {
-  submitted = true;
+function stopPresence() {
   if (presence) presence.close();
   presence = null;
+}
+
+function done() {
+  submitted = true;
+  stopPresence();
   lock(true);
-  byId("controls").hidden = byId("retry").hidden = byId("help").hidden = true;
+  byId("controls").hidden = byId("retry").hidden = byId("help").hidden = byId("parked").hidden = true;
   byId("message").textContent = "";
   byId("save").textContent = "已交卷";
   byId("recap").replaceChildren(...spec.questions.map(recapItem));
@@ -512,16 +540,47 @@ async function finish() {
   }
 }
 
+async function park() {
+  // Save and step away: the paper stays open and closing this page no longer hands it in.
+  if (submitted || submitting || conflict || parked) return;
+  submitting = true;
+  clearTimeout(timer);
+  lock(true);
+  if (write) await write;
+  if (conflict) { submitting = false; return; }
+  byId("save").textContent = "正在暂存…";
+  try {
+    revision = (await request("park", payload())).revision;
+    savedVersion = editVersion;
+    parked = true;
+    stopPresence();
+    byId("controls").hidden = byId("help").hidden = byId("retry").hidden = true;
+    byId("message").textContent = "";
+    byId("save").textContent = "已暂存";
+    byId("parked").hidden = false;
+    byId("parked").focus();
+  } catch (error) {
+    writeFailure(error);
+    if (!conflict) {
+      byId("save").textContent = "暂存未确认";
+      byId("retry").hidden = true;
+      lock(false);
+    }
+  } finally {
+    submitting = false;
+  }
+}
+
 function leave() {
-  // Closing the page hands in the paper; the service waits briefly in case this is a reload.
-  if (!spec || submitted || submitting || conflict) return;
+  // By default closing the page hands in the paper; the service waits briefly in case this is a reload.
+  if (!spec || submitted || submitting || conflict || parked) return;
   clearTimeout(timer);
   request("leave", payload(), true).catch(() => {});
 }
 
 function resume() {
   // Restored from the back/forward cache: tell the service the page is open again.
-  if (!spec || submitted) return;
+  if (!spec || submitted || parked) return;
   if (presence && presence.readyState === EventSource.CLOSED) presence = null;
   watchPresence();
   request("state").catch(() => {
@@ -537,9 +596,15 @@ async function load() {
     revision = state.revision;
     answers = Object.assign(Object.create(null), state.answers);
     notes = Object.assign(Object.create(null), state.notes);
+    closeAction = state.close_action || "hand-in";
+    deadline = state.deadline || null;
     savedVersion = editVersion = 0;
     document.title = byId("title").textContent = spec.title;
-    byId("summary").textContent = "共 " + spec.questions.length + " 题 · 满分 " + total() + " 分";
+    byId("summary").textContent = "共 " + spec.questions.length + " 题 · 满分 " + total() + " 分"
+      + (deadline ? " · 截止 " + when(deadline) : "");
+    byId("help").textContent = closeAction === "park"
+      ? "草稿会自动保存。直接关闭本页只保存草稿，答完请点「提交试卷」。"
+      : "草稿会自动保存。直接关闭本页会交卷；想稍后再答，请点「暂存并关闭」。";
     showIntro();
     spec.questions.forEach(showQuestion);
     progress();
@@ -557,6 +622,8 @@ async function load() {
 }
 
 form.addEventListener("submit", event => { event.preventDefault(); finish(); });
+byId("park").addEventListener("click", park);
+byId("back").addEventListener("click", () => location.reload());
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && spec) saveDraft();
   reportVisibility();
